@@ -467,9 +467,17 @@ let viewerTimerId = null;;
 let lastViewerData = null;
 let lastViewerElapsed = 0;
 let selectedRunner = null;
+let viewerSessionGeneration = 0;
+let activeViewerSession = null;
+let nativeComparisonGeneration = 0;
 
 let isFollowing = true;
 let viewerFollowing = true;
+let viewerWakeLock = null;
+let viewerWakeLockSync = null;
+let viewerWakeLockNeedsSync = false;
+let viewerNativeScreenAwake = null;
+let viewerNativeWakeSupported = true;
 let isPrivateMode = false;
 let localRunFilename = "";
 let privateSaveIntervalId = null;
@@ -3157,8 +3165,61 @@ function updateQueuedPointElevation(runId, sequenceNum, elevationM) {
   if (changed) saveSyncQueue(queue);
 }
 
+// Viewer data belongs to one explicit selection. Invalidate it before clearing
+// the display so late fetches, queued realtime events and timers cannot revive it.
+function stopViewerSession() {
+  viewerSessionGeneration++;
+  nativeComparisonGeneration++;
+  activeViewerSession = null;
+  selectedRunner = null;
+  if (activeListener) { activeListener.off(); activeListener = null; }
+  for (const channel of [activeSupabaseChannel, activeNativeSupabaseChannel, activeRunStatusChannel]) {
+    if (channel) Promise.resolve(supabaseClient.removeChannel(channel))
+      .catch(err => console.warn("Viewer unsubscribe failed:", err));
+  }
+  activeSupabaseChannel = null;
+  activeNativeSupabaseChannel = null;
+  activeRunStatusChannel = null;
+  if (viewerTimerId !== null) clearInterval(viewerTimerId);
+  if (viewerConnectionWatchId !== null) clearInterval(viewerConnectionWatchId);
+  viewerTimerId = null;
+  viewerConnectionWatchId = null;
+  viewerFollowing = false;
+  currentViewerRunIsLive = null;
+  lastViewerData = null;
+  lastViewerElapsed = 0;
+  lastPointReceivedTime = 0;
+  viewerConnectionLost = false;
+  viewerConnectionWarning = false;
+  nativeRouteGapActive = false;
+  nativeRouteRecoveryConfirmed = false;
+  setViewerGpsVerification(false);
+  hideViewerStatus();
+  updateViewerWakeLock();
+}
+
+function beginViewerSession(runId) {
+  stopViewerSession();
+  const session = { generation: viewerSessionGeneration, runId };
+  activeViewerSession = session;
+  selectedRunner = runId;
+  viewerFollowing = true;
+  updateViewerWakeLock();
+  return session;
+}
+
+function isCurrentViewerSession(session) {
+  return activeViewerSession === session && session != null
+    && document.body.classList.contains("viewer-mode");
+}
+
 // -> Mode switching
 function setMode(mode) {
+  if (mode !== "viewer" && document.body.classList.contains("viewer-mode")) {
+    stopViewerSession();
+    resetRunDisplay();
+    clearViewerSearch();
+  }
   const controls = document.getElementById("controls");
   const broadcastLabel = document.getElementById("broadcastLabel");
   const searchBar = document.getElementById("searchBar");
@@ -3198,6 +3259,7 @@ function setMode(mode) {
 
   isFollowing = true;
   viewerFollowing = true;
+  updateViewerWakeLock();
   map.resize();
 }
 
@@ -3248,12 +3310,6 @@ async function markPreparedPublicRunLive() {
 }
 
 runnerModeBtn.onclick = () => {
-  if (document.body.classList.contains("viewer-mode")) {
-    resetRunDisplay();
-    selectedRunner = null;
-    clearViewerSearch();
-    hideViewerStatus();
-  }
   setMode("runner");
   broadcastCheckbox.checked = true;
   isPrivateMode = false;
@@ -3271,24 +3327,73 @@ viewerModeBtn.onclick = () => {
   setMode("viewer");
 };
 
-// -> Stop following if user manually moves map
-map.on("dragstart", () => {
+// Only real gestures pause following. flyTo emits zoom events too.
+function pauseFollowingForMapGesture(event) {
+  if (!event?.originalEvent) return;
   isFollowing = false;
   viewerFollowing = false;
-});
+  updateViewerWakeLock();
+}
+map.on("dragstart", pauseFollowingForMapGesture);
+map.on("zoomstart", pauseFollowingForMapGesture);
 
-map.on("zoomstart", () => {
-  isFollowing = false;
-  viewerFollowing = false;
-});
-
-// -> Recenter button for viewer mode
 recenterBtn.onclick = () => {
   if (viewerMarker) {
     viewerFollowing = true;
+    updateViewerWakeLock();
     map.flyTo({ center: viewerMarker.getLngLat(), zoom: 16 });
   }
 };
+
+function wantsViewerScreenAwake() {
+  return document.body.classList.contains("viewer-mode") && viewerFollowing
+    && Boolean(viewerMarker) && document.visibilityState === "visible";
+}
+
+function updateViewerWakeLock() {
+  viewerWakeLockNeedsSync = true;
+  if (viewerWakeLockSync) return viewerWakeLockSync;
+  viewerWakeLockSync = (async () => {
+    while (viewerWakeLockNeedsSync) {
+      viewerWakeLockNeedsSync = false;
+      const enabled = wantsViewerScreenAwake();
+      let nativeHandled = false;
+      if (viewerNativeWakeSupported && typeof LiveStrideNativeTracker?.setViewerScreenAwake === "function") {
+        try {
+          if (viewerNativeScreenAwake !== enabled) {
+            await LiveStrideNativeTracker.setViewerScreenAwake({ enabled });
+            viewerNativeScreenAwake = enabled;
+          }
+          nativeHandled = true;
+        } catch (err) {
+          // Older app builds can still use the browser API when available.
+          viewerNativeWakeSupported = false;
+          console.warn("Native viewer screen-on unavailable:", err);
+        }
+      }
+      if ((!enabled || nativeHandled) && viewerWakeLock) {
+        const lock = viewerWakeLock;
+        viewerWakeLock = null;
+        await lock.release();
+      }
+      if (enabled && !nativeHandled && !viewerWakeLock && navigator.wakeLock?.request) {
+        const lock = await navigator.wakeLock.request("screen");
+        viewerWakeLock = lock;
+        lock.addEventListener("release", () => {
+          if (viewerWakeLock === lock) viewerWakeLock = null;
+        });
+      }
+      // A drag, mode switch or backgrounding can happen during an async request.
+      if (wantsViewerScreenAwake() !== enabled) viewerWakeLockNeedsSync = true;
+    }
+  })().catch(err => console.warn("Viewer screen-on update failed:", err))
+    .finally(() => {
+      viewerWakeLockSync = null;
+      if (viewerWakeLockNeedsSync) updateViewerWakeLock();
+    });
+  return viewerWakeLockSync;
+}
+document.addEventListener("visibilitychange", updateViewerWakeLock);
 
 // -> Utility functions
 function metersToMiles(meters) {
@@ -3775,6 +3880,33 @@ function applyViewerGpsStatus(data, runId) {
   setViewerGpsVerification(currentViewerRunIsLive && data.gps_verification_state === "verifying");
 }
 
+function clearViewerConnectionNotices() {
+  if (!document.body.classList.contains("viewer-mode")) return;
+  // The recorder's saving/syncing banner must never cover a viewer.
+  if (connectionStatusEl) connectionStatusEl.style.display = "none";
+  const connectionMessages = [
+    "No motion detected - awaiting runner status", "Waiting for runner updates",
+    "Signal lost - waiting for runner", "Your connection is offline - waiting for updates",
+    "Connection restored - waiting for runner updates"
+  ];
+  if (connectionMessages.includes(lastViewerStatusMessage)) hideViewerStatus(lastViewerStatusMessage);
+}
+
+function handleViewerNetworkChange(online) {
+  if (!document.body.classList.contains("viewer-mode")) return false;
+  if (connectionStatusEl) connectionStatusEl.style.display = "none";
+  if (!selectedRunner) return true;
+  if (!online) {
+    viewerConnectionLost = true;
+    viewerConnectionWarning = true;
+    showViewerStatus("Your connection is offline - waiting for updates", "bad");
+  } else if (viewerConnectionLost || viewerConnectionWarning) {
+    // Online connectivity alone does not prove fresh runner data has arrived.
+    showViewerStatus("Connection restored - waiting for runner updates", "warn");
+  }
+  return true;
+}
+
 function showViewerStatus(message, type = "info") {
   if (viewerStatusHideTimerId !== null) {
     clearTimeout(viewerStatusHideTimerId);
@@ -3824,6 +3956,7 @@ function hideViewerStatus(message = null) {
   }
 
   viewerStatusEl.style.display = "none";
+  lastViewerStatusMessage = null;
 }
 
 function hideViewerStatusSoon(message = null, delayMs = 3000) {
@@ -3934,58 +4067,12 @@ function getSortedUniqueRoutePoints(points) {
 }
 
 function buildSequenceLineSegments(points) {
-  const segments = [];
-  let currentSegment = [];
-  let previousSequence = null;
-  let previousTimestamp = null;
-  let previousPoint = null;
-
-  getSortedUniqueRoutePoints(points).forEach(point => {
-    const pointCoords = [point.lon, point.lat];
-    const sequence = point.sequenceNum;
-    const timestamp = Number.isFinite(point.timestamp) ? point.timestamp : null;
-    const distanceFromPrevious = previousPoint
-      ? haversineDistance([previousPoint.lon, previousPoint.lat], pointCoords)
-      : 0;
-    const isPreviewConnection = previousPoint?.previewSampled || point.previewSampled;
-    const hasSequenceBreak = !isPreviewConnection &&
-      previousSequence != null &&
-      sequence != null &&
-      sequence - previousSequence > 1;
-    const hasTimedBreak = previousTimestamp != null &&
-      timestamp != null &&
-      timestamp - previousTimestamp > NATIVE_PATH_BREAK_GAP_MS &&
-      Number.isFinite(distanceFromPrevious) &&
-      distanceFromPrevious > NATIVE_PATH_BREAK_DISTANCE_METERS;
-    const hasLongJump = Number.isFinite(distanceFromPrevious) &&
-      distanceFromPrevious > ROUTE_RENDER_BREAK_DISTANCE_METERS;
-
-    if (
-      currentSegment.length > 0 &&
-      (
-        hasSequenceBreak ||
-        hasTimedBreak ||
-        hasLongJump
-      )
-    ) {
-      if (currentSegment.length > 1) {
-        segments.push(currentSegment);
-      }
-
-      currentSegment = [];
-    }
-
-    currentSegment.push(pointCoords);
-    previousSequence = sequence;
-    previousTimestamp = timestamp;
-    previousPoint = point;
-  });
-
-  if (currentSegment.length > 1) {
-    segments.push(currentSegment);
-  }
-
-  return segments;
+  // Drawing continuity is independent of data completeness. Keep detecting and
+  // recovering missing observations, but connect the available recorded points
+  // just as the browser's main route does. This never changes run accounting.
+  const coordinates = getSortedUniqueRoutePoints(points)
+    .map(point => [point.lon, point.lat]);
+  return coordinates.length > 1 ? [coordinates] : [];
 }
 
 function hasSequenceGap(points) {
@@ -4111,6 +4198,10 @@ function clearNativeRunPathLayer() {
 }
 
 function showConnectionStatus(message, type = "info") {
+  if (document.body.classList.contains("viewer-mode")) {
+    if (connectionStatusEl) connectionStatusEl.style.display = "none";
+    return;
+  }
   if (!connectionStatusEl) {
     connectionStatusEl = document.createElement("div");
     connectionStatusEl.style.position = "absolute";
@@ -5377,12 +5468,12 @@ async function forceFlushAll() {
   return false;
 }
 window.addEventListener("online", () => {
-  showConnectionStatus("Connection restored - syncing run", "good");
+  if (!handleViewerNetworkChange(true)) showConnectionStatus("Connection restored - syncing run", "good");
   flushSupabaseQueue();
 });
 
 window.addEventListener("offline", () => {
-  showRunnerConnectionLossStatus("Connection lost - saving run locally");
+  if (!handleViewerNetworkChange(false)) showRunnerConnectionLossStatus("Connection lost - saving run locally");
 });
 
 function restoreOrRecoverRunnerFromNative() {
@@ -5437,6 +5528,7 @@ function resetRunDisplay() {
     viewerMarker = null;
   }
 
+  updateViewerWakeLock();
   statsBar.style.display = "none";
   statsBar.innerHTML = "";
 }
@@ -6038,7 +6130,10 @@ async function getCurrentPrivateRunData() {
 }
 
 async function viewPrivateRunById(runId) {
+  setMode("viewer");
+  const viewerSession = beginViewerSession(runId);
   const runData = await getPrivateRunDataById(runId);
+  if (!isCurrentViewerSession(viewerSession)) return;
   const points = getSortedUniqueRoutePoints(runData.pathCoords);
   const firstPoint = points[0];
   const latestPoint = getLatestSequencePoint(points) || points[points.length - 1];
@@ -6064,7 +6159,6 @@ async function viewPrivateRunById(runId) {
     viewerTimerId = null;
   }
 
-  setMode("viewer");
   currentViewerRunIsLive = false;
   selectedRunner = runId;
   pathCoords = points;
@@ -6942,7 +7036,8 @@ if (closeExportPageBtn) {
 
 if (clearSearchBtn) {
   clearSearchBtn.onclick = () => {
-    selectedRunner = null;
+    stopViewerSession();
+    resetRunDisplay();
     clearViewerSearch();
     searchInput.focus();
   };
@@ -7121,6 +7216,7 @@ function upsertSortedNativeRunPoint(pt) {
 
 function updateViewerFromNativePoint(pt) {
   if (!isDisplayableNativePoint(pt)) return;
+  clearViewerConnectionNotices();
   const nativePoint = normalizeNativeRunPoint
     ? normalizeNativeRunPoint(pt)
     : {
@@ -7178,6 +7274,7 @@ function updateViewerFromNativePoint(pt) {
     viewerMarker.setLngLat([nativePoint.lon, nativePoint.lat]);
   }
 
+  updateViewerWakeLock();
   if (viewerFollowing) {
     map.flyTo({
       center: [nativePoint.lon, nativePoint.lat],
@@ -7224,8 +7321,11 @@ function nativeRouteRecoveryNotice(confirmed, hadGap, hasGap, incomingGap, conne
   return { confirmed: hasGap && recovery, message };
 }
 
-async function startNativePathComparison(runId) {
-  if (!runId) return;
+async function startNativePathComparison(runId, viewerSession = null) {
+  if (!runId || (viewerSession && !isCurrentViewerSession(viewerSession))) return;
+  const comparisonGeneration = ++nativeComparisonGeneration;
+  const isCurrentComparison = () => comparisonGeneration === nativeComparisonGeneration
+    && (!viewerSession || isCurrentViewerSession(viewerSession));
 
   if (activeNativeSupabaseChannel) {
     supabaseClient.removeChannel(activeNativeSupabaseChannel);
@@ -7248,6 +7348,7 @@ async function startNativePathComparison(runId) {
     return;
   }
 
+  if (!isCurrentComparison()) return;
   nativePathCoords = data
     .map(normalizeNativeRunPoint)
     .sort((a, b) => {
@@ -7281,6 +7382,7 @@ async function startNativePathComparison(runId) {
         filter: `run_id=eq.${runId}`
       },
       payload => {
+        if (!isCurrentComparison()) return;
         const pt = payload.new;
         if (!isDisplayableNativePoint(pt)) return;
         const previousLatestPoint = getLatestSequencePoint(nativePathCoords);
@@ -7318,8 +7420,8 @@ async function startNativePathComparison(runId) {
           showViewerStatus(recoveryNotice.message, "good");
           hideViewerStatusSoon(recoveryNotice.message, recoveryNotice.message === "Route restored" ? 3000 : 6000);
         } else if ((wasConnectionLost || wasConnectionWarning) && cleanSequentialResume) {
-          showViewerStatus("Motion detected", "good");
-          hideViewerStatusSoon("Motion detected", 3000);
+          showViewerStatus("Runner updates resumed", "good");
+          hideViewerStatusSoon("Runner updates resumed", 3000);
         } else if (!hasGap && (wasConnectionLost || wasConnectionWarning)) {
           showViewerStatus("Runner reconnected", "good");
           hideViewerStatusSoon("Runner reconnected", 3000);
@@ -7340,6 +7442,7 @@ async function startNativePathComparison(runId) {
 }
 
 async function trackRunnerSupabase(runId, isLive = false, trackedRunnerName = null) {
+  const viewerSession = beginViewerSession(runId);
   currentViewerRunIsLive = Boolean(isLive);
   setViewerGpsVerification(false);
 
@@ -7387,6 +7490,7 @@ if (trackedRunnerName) {
   const matchingRef = db.ref(`runners/${safeName}`);
   activeListener = matchingRef;
   matchingRef.on("value", snap => {
+    if (!isCurrentViewerSession(viewerSession)) return;
     const liveState = snap.val() || {};
     applyViewerGpsStatus(liveState, runId);
     const matchingState = liveState.matching_state || "normal";
@@ -7413,6 +7517,7 @@ if (trackedRunnerName) {
     .eq("run_id", runId)
     .order("sequence_num", { ascending: true });
 
+  if (!isCurrentViewerSession(viewerSession)) return;
   if (error) {
     console.error("Initial Supabase run point load error:", error);
     return;
@@ -7430,7 +7535,8 @@ pathCoords = data
 
   // Blue JS path hidden in viewer mode.
 // Native purple path now controls viewer display/stats.
-await startNativePathComparison(runId);
+await startNativePathComparison(runId, viewerSession);
+if (!isCurrentViewerSession(viewerSession)) return;
     /*
   if (pathCoords.length > 0) {
     const last = pathCoords[pathCoords.length - 1];
@@ -7460,6 +7566,7 @@ activeRunStatusChannel = supabaseClient
       filter: `id=eq.${runId}`
     },
     payload => {
+      if (!isCurrentViewerSession(viewerSession)) return;
       const run = payload.new;
 
       if (run && run.is_live === false) {
@@ -7510,6 +7617,7 @@ activeSupabaseChannel = supabaseClient
       filter: `run_id=eq.${runId}`
     },
     payload => {
+      if (!isCurrentViewerSession(viewerSession)) return;
       const pt = payload.new;
 
       lastPointReceivedTime = Date.now();
@@ -7548,6 +7656,7 @@ activeSupabaseChannel = supabaseClient
       filter: `run_id=eq.${runId}`
     },
     payload => {
+      if (!isCurrentViewerSession(viewerSession)) return;
       const pt = payload.new;
       const ptTime = new Date(pt.recorded_at).getTime();
 
@@ -7576,6 +7685,7 @@ if (!existingPoint) return;
 
 if (isLive && viewerTimerId === null) {
   viewerTimerId = setInterval(() => {
+    if (!isCurrentViewerSession(viewerSession)) return;
     if (!lastViewerData) return;
 
     lastViewerElapsed += 1000;
@@ -7592,6 +7702,7 @@ if (isLive && viewerTimerId === null) {
 lastPointReceivedTime = Date.now();
 
 viewerConnectionWatchId = setInterval(() => {
+  if (!isCurrentViewerSession(viewerSession)) return;
   if (!isLive) return;
   if (!lastPointReceivedTime) return;
 
@@ -7604,7 +7715,7 @@ viewerConnectionWatchId = setInterval(() => {
     showViewerStatus("Signal lost - waiting for runner", "bad");
   } else if (secondsSinceLastPoint > 15 && !viewerConnectionWarning) {
     viewerConnectionWarning = true;
-    showViewerStatus("No motion detected - awaiting runner status", "warn");
+    showViewerStatus("Waiting for runner updates", "warn");
   }
 }, 3000);
 
@@ -7612,6 +7723,7 @@ viewerConnectionWatchId = setInterval(() => {
 
 // -> Firebase legacy fallback viewer function kept for older Firebase-only runs
 function trackRunner(key) {
+  const viewerSession = beginViewerSession(key);
   currentViewerRunIsLive = null;
 
   if (activeSupabaseChannel) {
@@ -7637,8 +7749,10 @@ function trackRunner(key) {
   activeListener = ref;
 
   ref.on("value", async snap => {
+    if (!isCurrentViewerSession(viewerSession)) return;
     const data = snap.val();
     if (!data || !data.current) return;
+    clearViewerConnectionNotices();
 
     if (!viewerMarker) {
       viewerMarker = new maplibregl.Marker({ color: "red" })
@@ -7696,6 +7810,7 @@ function trackRunner(key) {
       viewerTimerId = null;
     }
 
+    updateViewerWakeLock();
     if (viewerFollowing) {
       map.flyTo({ center: data.current, zoom: 16 });
     }
@@ -7703,7 +7818,9 @@ function trackRunner(key) {
 
   if (viewerTimerId === null) {
     viewerTimerId = setInterval(async () => {
+      if (!isCurrentViewerSession(viewerSession)) return;
       const nowData = (await ref.once("value")).val();
+      if (!isCurrentViewerSession(viewerSession)) return;
       if (nowData && nowData.finished) {
         clearInterval(viewerTimerId);
         viewerTimerId = null;

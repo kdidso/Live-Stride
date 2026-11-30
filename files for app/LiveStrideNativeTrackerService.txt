@@ -9,6 +9,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -37,6 +38,9 @@ import java.util.List;
 
 public class LiveStrideNativeTrackerService extends Service {
 
+    // Uploading samples is incidental to this ongoing location session. The
+    // separate finish-upload service owns its own bounded dataSync operation.
+    static final int TRACKING_FOREGROUND_SERVICE_TYPE = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
     private static final String CHANNEL_ID = "livestride_native_tracker_v3";
     private static final int NOTIFICATION_ID = 44221;
     private static final float MAX_ACCEPTED_ACCURACY_METERS = 10.0f;
@@ -207,13 +211,19 @@ public class LiveStrideNativeTrackerService extends Service {
             saveNativeTrackerState(true, 0L, 0L);
             publishGpsVerificationState(false, true);
             
-            startForeground(NOTIFICATION_ID, buildRunNotification(
+            Notification trackingNotification = buildRunNotification(
                     System.currentTimeMillis(),
                     0.0,
                     0.0,
                     latestMileSplitText,
                     false
-            ));
+            );
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, trackingNotification, TRACKING_FOREGROUND_SERVICE_TYPE);
+            } else {
+                startForeground(NOTIFICATION_ID, trackingNotification);
+            }
+            Log.i("LiveStrideNative", "Location-only foreground tracking started");
             startLocationUpdates();
 
             return START_STICKY;

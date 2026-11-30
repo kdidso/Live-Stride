@@ -4387,6 +4387,10 @@ function clearNativeRunPathLayer() {
 }
 
     function showConnectionStatus(message, type = "info") {
+  if (document.body.classList.contains("viewer-mode")) {
+    if (connectionStatusEl) connectionStatusEl.style.display = "none";
+    return;
+  }
       if (!connectionStatusEl) {
         connectionStatusEl = document.createElement("div");
         connectionStatusEl.style.position = "absolute";
@@ -4446,7 +4450,34 @@ function applyViewerGpsStatus(data, runId) {
   setViewerGpsVerification(currentViewerRunIsLive && data.gps_verification_state === "verifying");
 }
 
-    function showViewerStatus(message, type = "info") {
+    function clearViewerConnectionNotices() {
+  if (!document.body.classList.contains("viewer-mode")) return;
+  // The recorder's saving/syncing banner must never cover a viewer.
+  if (connectionStatusEl) connectionStatusEl.style.display = "none";
+  const connectionMessages = [
+    "No motion detected - awaiting runner status", "Waiting for runner updates",
+    "Signal lost - waiting for runner", "Your connection is offline - waiting for updates",
+    "Connection restored - waiting for runner updates"
+  ];
+  if (connectionMessages.includes(lastViewerStatusMessage)) hideViewerStatus(lastViewerStatusMessage);
+}
+
+function handleViewerNetworkChange(online) {
+  if (!document.body.classList.contains("viewer-mode")) return false;
+  if (connectionStatusEl) connectionStatusEl.style.display = "none";
+  if (!selectedRunner) return true;
+  if (!online) {
+    viewerConnectionLost = true;
+    viewerConnectionWarning = true;
+    showViewerStatus("Your connection is offline - waiting for updates", "bad");
+  } else if (viewerConnectionLost || viewerConnectionWarning) {
+    // Online connectivity alone does not prove fresh runner data has arrived.
+    showViewerStatus("Connection restored - waiting for runner updates", "warn");
+  }
+  return true;
+}
+
+function showViewerStatus(message, type = "info") {
   if (!viewerStatusEl) {
     viewerStatusEl = document.createElement("div");
     viewerStatusEl.style.position = "absolute";
@@ -4676,9 +4707,12 @@ function hideViewerStatusSoon(message = null, delayMs = 3000) {
       }
     }
 
-    window.addEventListener("online", flushSupabaseQueue);
+    window.addEventListener("online", () => {
+      handleViewerNetworkChange(true);
+      flushSupabaseQueue();
+    });
     window.addEventListener("offline", () => {
-      showConnectionStatus("Connection lost - saving run locally", "bad");
+      if (!handleViewerNetworkChange(false)) showConnectionStatus("Connection lost - saving run locally", "bad");
     });
 
     function resetRunDisplay() {
@@ -5399,8 +5433,8 @@ async function startNativePathComparison(runId) {
           showViewerStatus(recoveryNotice.message, "good");
           hideViewerStatusSoon(recoveryNotice.message, recoveryNotice.message === "Route restored" ? 3000 : 6000);
         } else if (currentViewerRunIsLive && (wasConnectionLost || wasConnectionWarning) && cleanSequentialResume) {
-          showViewerStatus("Motion detected", "good");
-          hideViewerStatusSoon("Motion detected", 3000);
+          showViewerStatus("Runner updates resumed", "good");
+          hideViewerStatusSoon("Runner updates resumed", 3000);
         } else if (currentViewerRunIsLive && !hasGap && (wasConnectionLost || wasConnectionWarning)) {
           showViewerStatus("Runner reconnected", "good");
           hideViewerStatusSoon("Runner reconnected", 3000);
@@ -5553,6 +5587,7 @@ function applyViewerFinishedRunSummary(run) {
 
 function updateViewerFromNativePoint(pt) {
   if (!isDisplayableNativePoint(pt)) return;
+  clearViewerConnectionNotices();
   const nativePoint = normalizeNativeRunPoint(pt);
 
   const nativeStartTime = nativePathCoords.length > 0
@@ -5862,7 +5897,7 @@ viewerConnectionWatchId = setInterval(() => {
     showViewerStatus("Signal lost - waiting for runner", "bad");
   } else if (secondsSinceLastPoint > 15 && !viewerConnectionWarning) {
     viewerConnectionWarning = true;
-    showViewerStatus("No motion detected - awaiting runner status", "warn");
+    showViewerStatus("Waiting for runner updates", "warn");
   }
 }, 3000);
 

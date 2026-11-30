@@ -22,6 +22,40 @@ import java.util.List;
 public class LiveStrideNativeTrackerPlugin extends Plugin {
     private static final int STARTUP_PERMISSION_REQUEST_CODE = 44510;
 
+    private boolean viewerScreenAwakeRequested;
+
+    /** Keeps only this visible viewer activity awake; no service or notification. */
+    @PluginMethod
+    public void setViewerScreenAwake(PluginCall call) {
+        final boolean enabled = call.getBoolean("enabled", false);
+        if (getActivity() == null) { call.reject("Viewer activity unavailable"); return; }
+        getActivity().runOnUiThread(() -> {
+            viewerScreenAwakeRequested = enabled;
+            applyViewerScreenAwake(enabled);
+            call.resolve();
+        });
+    }
+
+    private void applyViewerScreenAwake(boolean enabled) {
+        if (getActivity() == null) return;
+        if (enabled) getActivity().getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getActivity().getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override protected void handleOnPause() {
+        applyViewerScreenAwake(false);
+        super.handleOnPause();
+    }
+    @Override protected void handleOnResume() {
+        super.handleOnResume();
+        applyViewerScreenAwake(viewerScreenAwakeRequested);
+    }
+    @Override protected void handleOnDestroy() {
+        viewerScreenAwakeRequested = false;
+        applyViewerScreenAwake(false);
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void ping(PluginCall call) {
         JSObject result = new JSObject();

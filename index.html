@@ -1827,7 +1827,7 @@ function calculateBrowserProfileSplits(routeData) {
 (function(global) {
  global.createLiveStrideGoogleViewer = function(options) {
   let active=false,epoch=0,host=null,shell=null,gmap=null,line=null,marker=null,latest=null;
-  let sentCount=0,sentKey='',sentRun=null,timer=null,busy=false,handles=[],recenterRevision=0;
+  let sentCount=0,sentKey='',sentRun=null,timer=null,busy=false,handles=[],recenterRevision=0,opening=0,cameraRun=null,searchRevision=0;
   const native=options.nativeMap;
   let locating=false,locationEpoch=0,userMarker=null;
   async function locate() {
@@ -1861,12 +1861,12 @@ function calculateBrowserProfileSplits(routeData) {
    sentCount=d.count;sentKey=d.last;sentRun=d.run;
    host.style.bottom=String(options.bottomInset?.()||0)+'px';
    if(s.position){marker.setPosition({lat:s.position.lat,lng:s.position.lon});marker.setVisible(true);
-    if(s.follow&&s.recenterRevision!==recenterRevision){gmap.setZoom(16);recenterRevision=s.recenterRevision;}
+    if(s.follow&&(s.recenterRevision!==recenterRevision||cameraRun!==s.runId)){gmap.setZoom(16);recenterRevision=s.recenterRevision;cameraRun=s.runId;}
     if(s.follow)gmap.panTo({lat:s.position.lat,lng:s.position.lon});}
    else marker.setVisible(false);
   }
   async function pump() {
-   timer=null;if(!active||busy||!latest)return;
+   timer=null;if(!active||busy||opening||!latest)return;
    const generation=epoch,s=latest;latest=null;busy=true;
    try {
     if(native){const d=delta(s);await native.update(d.result);if(epoch===generation){sentCount=d.count;sentKey=d.last;sentRun=d.run;}}
@@ -1877,12 +1877,21 @@ function calculateBrowserProfileSplits(routeData) {
   const api={
    isActive:()=>active,
    async show(s) {
+    s={...s,points:(s.points||[]).slice()};
     active=true;recenterRevision=s.recenterRevision;const generation=++epoch;sentCount=0;sentKey='';sentRun=null;
+    opening=generation;cameraRun=null;
+    try {
     if(native){
      if(!handles.length){
       handles.push(await native.addListener('viewerMapGesture',event=>{if(active)options.onGesture(event);}));
       handles.push(await native.addListener('viewerMapRecenter',event=>{if(active)options.onRecenter(event);}));
       handles.push(await native.addListener('viewerMapLocate',()=>{if(active)locate();}));
+      handles.push(await native.addListener('viewerMapSearch',async event=>{
+       if(!active)return;const revision=++searchRevision,generation=epoch;
+       try{const results=await options.onSearch(event);if(active&&epoch===generation&&revision===searchRevision)await native.setSearchResults({requestId:event.requestId,results});}
+       catch(error){if(active&&epoch===generation&&revision===searchRevision)await native.setSearchResults({requestId:event.requestId,results:[],error:'Search unavailable. Please try again.'});}
+      }));
+      handles.push(await native.addListener('viewerMapSelectRunner',event=>{if(active)options.onSelectRunner(event);}));
       handles.push(await native.addListener('viewerMapClosed',event=>{if(active){api.hide();options.onClose(event);}}));
      }
      if(!active||epoch!==generation)return;
@@ -1910,8 +1919,9 @@ function calculateBrowserProfileSplits(routeData) {
      locateButton.style.bottom=String((options.bottomInset?.()||0)+105)+'px';
      locateButton.addEventListener('click',locate);shell.appendChild(locateButton);
     }
+    }finally{if(opening===generation){opening=0;if(active&&latest&&!timer&&!busy)timer=setTimeout(pump,1000);}}
    },
-   sync(s){if(!active)return;if(s.recenterRevision!==recenterRevision)locationEpoch++;latest=s;if(!timer&&!busy)timer=setTimeout(pump,1000);},
+   sync(s){if(!active)return;if(s.recenterRevision!==recenterRevision)locationEpoch++;latest={...s,points:(s.points||[]).slice()};if(!timer&&!busy&&!opening)timer=setTimeout(pump,1000);},
    hide(){active=false;epoch++;latest=null;if(timer)clearTimeout(timer);timer=null;
     if(native)native.close().catch(()=>{});
     if(gmap){global.google?.maps?.event?.clearInstanceListeners(gmap);line?.setMap(null);marker?.setMap(null);userMarker?.setMap(null);gmap=null;line=null;marker=null;userMarker=null;}
@@ -6147,6 +6157,7 @@ let googleHybridFollowRevision=0;
 let googleHybridRecenterRevision=0;
 let googleHybridRouteSource="native";
 let googleHybridPreviousStyle = layerSelect.value || 'liveStride';
+let googleHybridSearchResults=[],googleHybridSearchRequestId=0;
 function googleHybridSnapshot() {
   const points=googleHybridRouteSource==="native"?nativePathCoords:pathCoords;
   const p=getLatestSequencePoint(points);
@@ -6179,6 +6190,18 @@ async function openGoogleHybridViewer() {
   const nativeMap=window.Capacitor?.isNativePlatform?.()?window.Capacitor.Plugins.LiveStrideViewerMap:null;
   if(!googleHybridViewer)googleHybridViewer=window.createLiveStrideGoogleViewer({
     nativeMap,container:document.getElementById('map'),bottomInset:()=>Math.max(80,statsBar?.getBoundingClientRect?.().height||0)+24,loadMaps:()=>loadFinishedGoogleMaps(),
+    onSearch:async event=>{
+      searchInput.value=event.query;
+      await searchInput.oninput();
+      if(searchInput.value.trim()!==event.query.trim())return [];
+      googleHybridSearchRequestId=event.requestId;
+      googleHybridSearchResults=Array.from(suggestionsList.children);
+      return googleHybridSearchResults.map((item,index)=>({id:String(index),label:item.textContent}));
+    },
+    onSelectRunner:event=>{
+      if(event.requestId!==googleHybridSearchRequestId)return;
+      googleHybridSearchResults[Number(event.id)]?.click();
+    },
     onGesture:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=false;updateViewerWakeLock();syncGoogleHybridViewer();},
     onRecenter:event=>{googleHybridRecenterRevision++;googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=true;updateViewerWakeLock();syncGoogleHybridViewer();},
     onClose:event=>{layerSelect.value=googleHybridPreviousStyle;const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';if(event?.style&&Array.from(layerSelect.options).some(option=>option.value===event.style)){layerSelect.value=event.style;layerSelect.dispatchEvent(new Event('change'));}else if(viewerFollowing&&viewerMarker)map.flyTo({center:viewerMarker.getLngLat(),zoom:16});},

@@ -6119,7 +6119,7 @@ if (viewerFollowing && !googleHybridViewer?.isActive()) {
 let googleHybridViewer = null;
 let googleHybridFollowRevision=0;
 let googleHybridRouteSource="native";
-let googleHybridPreviousStyle = DEFAULT_STYLE_KEY;
+let googleHybridPreviousStyle = layerSelect.value || 'liveStride';
 function googleHybridSnapshot() {
   const points=googleHybridRouteSource==="native"?nativePathCoords:pathCoords;
   const p=getLatestSequencePoint(points);
@@ -6129,6 +6129,8 @@ function googleHybridSnapshot() {
     position:p?{lat:p.lat,lon:p.lon}:null,
     follow:viewerFollowing,followRevision:googleHybridFollowRevision,
     stats:statsBar?.innerText||'',
+    statsRows:Array.from(statsBar?.querySelectorAll('.stats-line')||[]).map(row=>row.textContent.replace(/\s*\|\s*/g,' | ').replace(/\s+/g,' ').trim()),
+    splitRows:splitsPanelEl?.style.display==='none'?[]:Array.from(splitsListEl?.children||[]).map(row=>({label:row.querySelector('span')?.textContent||'',value:row.querySelector('strong')?.textContent||''})),
     splits:document.getElementById('mileSplitsPanel')?.innerText||'',
     status:viewerStatusEl?.style.display==='block'?viewerStatusEl.textContent:''
   };

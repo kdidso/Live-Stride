@@ -183,7 +183,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         if(marker==null)marker=map.addMarker(new MarkerOptions().position(position).title("Runner"));
         else {marker.setPosition(position);marker.setVisible(true);}
         if(followState.following){
-            map.moveCamera(resetZoom?CameraUpdateFactory.newLatLngZoom(position,16):CameraUpdateFactory.newLatLng(position));
+            map.moveCamera(resetZoom?CameraUpdateFactory.newLatLngZoom(position,18):CameraUpdateFactory.newLatLng(position));
             resetZoom=false;
         }
     }
@@ -266,7 +266,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     map.getUiSettings().setMapToolbarEnabled(false);map.getUiSettings().setZoomControlsEnabled(true);
                     JSObject camera=call.getObject("camera",new JSObject());
                     LatLng initial=position==null?new LatLng(camera.optDouble("lat",37),camera.optDouble("lon",-113)):position;
-                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(initial,position==null?(float)camera.optDouble("zoom",16):16));
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(initial,position==null?(float)camera.optDouble("zoom",16):18));
                     map.setOnCameraMoveStartedListener(reason->{
                         if(reason==GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE||reason==GoogleMap.OnCameraMoveStartedListener.REASON_API_ANIMATION){
                             if(locationRequest!=null)locationRequest.cancel();long revision=followState.gesture();panel.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);

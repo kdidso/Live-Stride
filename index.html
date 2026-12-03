@@ -1857,7 +1857,7 @@ function calculateBrowserProfileSplits(routeData) {
   function draw(s) {
    if(!gmap)return;
    const d=delta(s),path=d.result.points.map(p=>({lat:p.lat,lng:p.lon}));
-   if(d.result.replace)line.setPath(path);else for(const point of path)line.getPath().push(point);
+   if(d.result.replace)line.setPath(path);else for(const point of path)line.getPath().push(new global.google.maps.LatLng(point.lat,point.lng));
    sentCount=d.count;sentKey=d.last;sentRun=d.run;
    host.style.bottom=String(options.bottomInset?.()||0)+'px';
    if(s.position){marker.setPosition({lat:s.position.lat,lng:s.position.lon});marker.setVisible(true);

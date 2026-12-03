@@ -1861,7 +1861,7 @@ function calculateBrowserProfileSplits(routeData) {
    sentCount=d.count;sentKey=d.last;sentRun=d.run;
    host.style.bottom=String(options.bottomInset?.()||0)+'px';
    if(s.position){marker.setPosition({lat:s.position.lat,lng:s.position.lon});marker.setVisible(true);
-    if(s.follow&&(s.recenterRevision!==recenterRevision||cameraRun!==s.runId)){gmap.setZoom(16);recenterRevision=s.recenterRevision;cameraRun=s.runId;}
+    if(s.follow&&(s.recenterRevision!==recenterRevision||cameraRun!==s.runId)){gmap.setZoom(18);recenterRevision=s.recenterRevision;cameraRun=s.runId;}
     if(s.follow)gmap.panTo({lat:s.position.lat,lng:s.position.lon});}
    else marker.setVisible(false);
   }
@@ -1903,7 +1903,7 @@ function calculateBrowserProfileSplits(routeData) {
      shell=document.createElement('div');shell.style.cssText='position:absolute;inset:0;z-index:2;background:#e5e3df;';
      host=document.createElement('div');host.id='google-viewer-map';host.style.cssText='position:absolute;inset:0;';
      host.style.bottom=String(options.bottomInset?.()||0)+'px';shell.appendChild(host);options.container.appendChild(shell);
-     gmap=new maps.Map(host,{center:s.position?{lat:s.position.lat,lng:s.position.lon}:(s.camera||{lat:37,lng:-113}),zoom:s.position?16:(s.camera?.zoom||16),mapTypeId:'hybrid',tilt:0,gestureHandling:'greedy',mapTypeControl:false,streetViewControl:false,fullscreenControl:false});
+     gmap=new maps.Map(host,{center:s.position?{lat:s.position.lat,lng:s.position.lon}:(s.camera||{lat:37,lng:-113}),zoom:s.position?18:(s.camera?.zoom||16),mapTypeId:'hybrid',tilt:0,gestureHandling:'greedy',mapTypeControl:false,streetViewControl:false,fullscreenControl:false});
      line=new maps.Polyline({map:gmap,path:[],strokeColor:'#b000ff',strokeOpacity:.9,strokeWeight:4,clickable:false});
      marker=new maps.Marker({map:gmap,visible:false});
      maps.event.addListener(gmap,'dragstart',()=>options.onGesture());

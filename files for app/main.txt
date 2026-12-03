@@ -2067,7 +2067,7 @@ function addProfileRouteLayers(routeMap, points) {
   let active=false,epoch=0,host=null,shell=null,gmap=null,line=null,marker=null,latest=null;
   let sentCount=0,sentKey='',sentRun=null,timer=null,busy=false,handles=[],recenterRevision=0;
   const native=options.nativeMap;
-  let locating=false,locationEpoch=0;
+  let locating=false,locationEpoch=0,userMarker=null;
   async function locate() {
    if(!active||locating)return;
    locating=true;const generation=epoch,locationGeneration=++locationEpoch;
@@ -2076,7 +2076,11 @@ function addProfileRouteLayers(routeMap, points) {
     if(native)await native.locate();
     else {
      const position=await new Promise((resolve,reject)=>global.navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,timeout:15000,maximumAge:10000}));
-     if(active&&epoch===generation&&locationEpoch===locationGeneration&&gmap){gmap.setZoom(17);gmap.panTo({lat:position.coords.latitude,lng:position.coords.longitude});}
+     if(active&&epoch===generation&&locationEpoch===locationGeneration&&gmap){
+      const location={lat:position.coords.latitude,lng:position.coords.longitude};
+      if(!userMarker)userMarker=new global.google.maps.Marker({map:gmap,title:'Your location',zIndex:1000,icon:{path:0,scale:7,fillColor:'#4285f4',fillOpacity:1,strokeColor:'#ffffff',strokeWeight:2}});
+      userMarker.setPosition(location);userMarker.setVisible(true);gmap.setZoom(17);gmap.panTo(location);
+     }
     }
    }catch(error){if(active&&epoch===generation)options.onLocationError?.(error);}
    finally{locating=false;}
@@ -2137,9 +2141,10 @@ function addProfileRouteLayers(routeMap, points) {
      host.addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','+','-','='].includes(e.key))options.onGesture();});
      host.addEventListener('click',e=>{if((e.target.closest?.('button')?.getAttribute('aria-label')||'').toLowerCase().includes('zoom'))options.onGesture();});
      draw(s);
-     const locateButton=document.createElement('button');locateButton.textContent='âŒ–';locateButton.type='button';
+     const locateButton=document.createElement('button');locateButton.type='button';
+     locateButton.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#444" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></g><circle cx="12" cy="12" r="3" fill="#444"/></svg>';
      locateButton.setAttribute('aria-label','Center on my location');locateButton.title='Center on my location';
-     locateButton.style.cssText='position:absolute;right:10px;width:40px;height:40px;background:white;color:#333;border:0;border-radius:4px;box-shadow:0 1px 4px #777;font-size:26px;cursor:pointer;';
+     locateButton.style.cssText='position:absolute;right:10px;width:40px;min-width:40px;max-width:40px;height:40px;padding:8px;display:flex;align-items:center;justify-content:center;background:white;color:#333;border:0;border-radius:4px;box-shadow:0 1px 4px #777;cursor:pointer;';
      locateButton.style.bottom=String((options.bottomInset?.()||0)+105)+'px';
      locateButton.addEventListener('click',locate);shell.appendChild(locateButton);
     }
@@ -2147,7 +2152,7 @@ function addProfileRouteLayers(routeMap, points) {
    sync(s){if(!active)return;if(s.recenterRevision!==recenterRevision)locationEpoch++;latest=s;if(!timer&&!busy)timer=setTimeout(pump,1000);},
    hide(){active=false;epoch++;latest=null;if(timer)clearTimeout(timer);timer=null;
     if(native)native.close().catch(()=>{});
-    if(gmap){global.google?.maps?.event?.clearInstanceListeners(gmap);line?.setMap(null);marker?.setMap(null);gmap=null;line=null;marker=null;}
+    if(gmap){global.google?.maps?.event?.clearInstanceListeners(gmap);line?.setMap(null);marker?.setMap(null);userMarker?.setMap(null);gmap=null;line=null;marker=null;userMarker=null;}
     shell?.remove();shell=null;host=null;
    }
   };return api;
@@ -8001,6 +8006,14 @@ layerSelect.addEventListener("change", () => {
   if(layerSelect.value==='googleHybrid'){openGoogleHybridViewer();return;}
   const requestedStyle=layerSelect.value;
   closeGoogleHybridViewer();
+  if(requestedStyle===googleHybridPreviousStyle){
+    layerSelect.value=requestedStyle;
+    mapStyleReady=!!map.isStyleLoaded?.();
+    restoreRunPathLayersAfterStyleLoad();
+    schedulePendingRunPathRender();
+    map.resize?.();
+    return;
+  }
   layerSelect.value=requestedStyle;googleHybridPreviousStyle=requestedStyle;
   const selectedStyleKey = layerSelect.value === "liveStride" && !liveStridePmtilesReady
     ? "satellite"

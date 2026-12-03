@@ -53,7 +53,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private Runnable pendingSearch;
     @PluginMethod public void setSearchResults(PluginCall call){
         getActivity().runOnUiThread(()->{try{
-            if(dialog==null||call.getLong("requestId",-1L)!=searchRequestId){call.resolve();return;}
+            if(dialog==null||ViewerMapBridgeNumbers.readLong(call.getData(),"requestId",-1L)!=searchRequestId){call.resolve();return;}
             JSONArray results=call.getArray("results",new JSArray());ArrayList<String> labels=new ArrayList<>(),ids=new ArrayList<>();
             for(int i=0;i<results.length();i++){JSONObject row=results.getJSONObject(i);labels.add(row.getString("label"));ids.add(row.getString("id"));}
             searchResults.setAdapter(new ArrayAdapter<>(getActivity(),android.R.layout.simple_list_item_1,labels));searchResults.setVisibility(labels.isEmpty()?View.GONE:View.VISIBLE);
@@ -132,8 +132,8 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         }
         if(!batch.isEmpty())pointsDirty=true;
         points.addAll(batch);runId=nextRun;position=nextPosition;
-        followState.apply(call.getLong("followRevision",0L),call.getBoolean("follow",true));
-        long requestedRecenter=call.getLong("recenterRevision",0L);
+        followState.apply(ViewerMapBridgeNumbers.readLong(call.getData(),"followRevision",0L),call.getBoolean("follow",true));
+        long requestedRecenter=ViewerMapBridgeNumbers.readLong(call.getData(),"recenterRevision",0L);
         if(requestedRecenter!=recenterRevision){recenterRevision=requestedRecenter;resetZoom=true;}
         stats.setText(ViewerMapDisplayText.compactStats(call.getArray("statsRows"),call.getString("stats","")));
         status.setText(call.getString("status",""));
@@ -190,7 +190,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     @PluginMethod public void open(PluginCall call) {
         getActivity().runOnUiThread(()->{
             try {
-                closePanel();points.clear();runId="";followState.reset();recenterRevision=call.getLong("recenterRevision",0L);resetZoom=false;
+                closePanel();points.clear();runId="";followState.reset();recenterRevision=ViewerMapBridgeNumbers.readLong(call.getData(),"recenterRevision",0L);resetZoom=false;
                 final Dialog panel=new Dialog(getActivity(),android.R.style.Theme_Material_Light_NoActionBar);
                 dialog=panel;
                 LinearLayout layout=new LinearLayout(getActivity());layout.setOrientation(LinearLayout.VERTICAL);
@@ -199,7 +199,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     androidx.core.graphics.Insets bars=insets.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
                     v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;
                 });
-                final String[] selectedStyle={null};
+                final String[] selectedStyle={null},selectedAction={null};
                 JSONArray mapOptions=call.getArray("mapOptions",new JSArray());
                 ArrayList<String> styleIds=new ArrayList<>(),styleNames=new ArrayList<>();
                 for(int i=0;i<mapOptions.length();i++){
@@ -246,6 +246,13 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 splitScroll=new ScrollView(getActivity());splitRows=new LinearLayout(getActivity());splitRows.setOrientation(LinearLayout.VERTICAL);splitScroll.addView(splitRows);splits.addView(splitScroll);splitSignature="";
                 int cardWidth=Math.min(dp(190),getContext().getResources().getDisplayMetrics().widthPixels-dp(120));
                 FrameLayout.LayoutParams card=new FrameLayout.LayoutParams(cardWidth,-2,Gravity.TOP|Gravity.END);card.setMargins(dp(8),dp(64),dp(8),0);mapArea.addView(splits,card);
+                LinearLayout viewerActions=new LinearLayout(getActivity());viewerActions.setOrientation(LinearLayout.VERTICAL);
+                for(String action:new String[]{"runner","gpx"}){
+                    Button button=new Button(getActivity());button.setText(action.equals("runner")?"Runner":"Get GPX File");button.setAllCaps(false);button.setTextSize(14);button.setTextColor(Color.WHITE);button.setBackground(background(Color.rgb(0,123,255),6));
+                    LinearLayout.LayoutParams buttonSize=new LinearLayout.LayoutParams(dp(140),dp(42));buttonSize.bottomMargin=dp(8);viewerActions.addView(button,buttonSize);
+                    button.setOnClickListener(v->{selectedAction[0]=action;panel.dismiss();});
+                }
+                FrameLayout.LayoutParams actionsPosition=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START);actionsPosition.setMargins(dp(8),dp(64),0,0);mapArea.addView(viewerActions,actionsPosition);
                 searchPanel.bringToFront();
                 status=label(Color.WHITE,Color.rgb(90,90,90));layout.addView(status);
                 LinearLayout footer=new LinearLayout(getActivity());footer.setGravity(Gravity.CENTER_VERTICAL);footer.setBackgroundColor(Color.rgb(55,55,55));
@@ -254,7 +261,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 LinearLayout.LayoutParams recenterSize=new LinearLayout.LayoutParams(dp(94),dp(44));recenterSize.setMargins(0,dp(6),dp(8),dp(6));footer.addView(recenter,recenterSize);
                 recenter.setOnClickListener(v->{if(locationRequest!=null)locationRequest.cancel();long revision=followState.recenter();resetZoom=true;panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);render();JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapRecenter",event);});layout.addView(footer);
                 panel.setContentView(layout);panel.setOnDismissListener(d->{
-                    if(dialog==panel){closePanel();JSObject event=new JSObject();if(selectedStyle[0]!=null)event.put("style",selectedStyle[0]);notifyListeners("viewerMapClosed",event);}
+                    if(dialog==panel){closePanel();JSObject event=new JSObject();if(selectedStyle[0]!=null)event.put("style",selectedStyle[0]);if(selectedAction[0]!=null)event.put("action",selectedAction[0]);notifyListeners("viewerMapClosed",event);}
                 });
                 panel.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
                 panel.show();panel.getWindow().setLayout(-1,-1);ViewCompat.requestApplyInsets(layout);

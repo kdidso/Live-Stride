@@ -1332,7 +1332,7 @@ body.viewer-mode .maplibregl-ctrl-geolocate {
     <label for="layerSelect">Map:</label>
     <select id="layerSelect">
       <option value="liveStride" selected>LiveStride</option>
-      <option value="googleHybrid" disabled>Google Hybrid</option>
+      <option value="googleHybrid">Google Hybrid</option>
       <option value="arcgisHybrid">ArcGIS Hybrid</option>
       <option value="satellite">Satellite</option>
       <option value="streets">Streets</option>

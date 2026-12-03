@@ -45,6 +45,29 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private boolean resetZoom;
     private CancellationTokenSource locationRequest;
     private Marker userLocationMarker;
+    private EditText runnerSearch;
+    private ListView searchResults;
+    private long searchRequestId;
+    private boolean applyingSearchSelection;
+    private final android.os.Handler searchHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingSearch;
+    @PluginMethod public void setSearchResults(PluginCall call){
+        getActivity().runOnUiThread(()->{try{
+            if(dialog==null||call.getLong("requestId",-1L)!=searchRequestId){call.resolve();return;}
+            JSONArray results=call.getArray("results",new JSArray());ArrayList<String> labels=new ArrayList<>(),ids=new ArrayList<>();
+            for(int i=0;i<results.length();i++){JSONObject row=results.getJSONObject(i);labels.add(row.getString("label"));ids.add(row.getString("id"));}
+            searchResults.setAdapter(new ArrayAdapter<>(getActivity(),android.R.layout.simple_list_item_1,labels));searchResults.setVisibility(labels.isEmpty()?View.GONE:View.VISIBLE);
+            final long request=searchRequestId;
+            searchResults.setOnItemClickListener((parent,item,index,id)->{
+                if(request!=searchRequestId)return;
+                applyingSearchSelection=true;runnerSearch.setText(labels.get(index));applyingSearchSelection=false;
+                searchResults.setVisibility(View.GONE);runnerSearch.clearFocus();
+                android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE);keyboard.hideSoftInputFromWindow(runnerSearch.getWindowToken(),0);
+                JSObject event=new JSObject();event.put("id",ids.get(index));event.put("requestId",request);notifyListeners("viewerMapSelectRunner",event);
+            });
+            String error=call.getString("error");if(error!=null)Toast.makeText(getContext(),error,Toast.LENGTH_LONG).show();call.resolve();
+        }catch(Exception error){call.reject("Search display failed",error);}});
+    }
     private BitmapDescriptor userLocationIcon(){
         int size=dp(22);android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);
         android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -102,7 +125,9 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         JSObject location=call.getObject("position");
         LatLng nextPosition=location==null?null:coordinate(location);
         String nextRun=call.getString("runId","");
-        if(call.getBoolean("replace",false)||!runId.equals(nextRun)){
+        boolean changedRun=!runId.equals(nextRun);
+        if(changedRun)resetZoom=true;
+        if(call.getBoolean("replace",false)||changedRun){
             points.clear();for(Polyline line:routes)line.remove();routes.clear();renderedCount=0;pointsDirty=true;
         }
         if(!batch.isEmpty())pointsDirty=true;
@@ -197,6 +222,19 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 FrameLayout mapArea=new FrameLayout(getActivity());layout.addView(mapArea,new LinearLayout.LayoutParams(-1,0,1));
                 view=new MapView(getActivity());view.onCreate(null);view.onStart();view.onResume();
                 mapArea.addView(view,new FrameLayout.LayoutParams(-1,-1));
+                LinearLayout searchPanel=new LinearLayout(getActivity());searchPanel.setOrientation(LinearLayout.VERTICAL);searchPanel.setElevation(dp(8));searchPanel.setBackground(background(Color.WHITE,6));
+                runnerSearch=new EditText(getActivity());runnerSearch.setSingleLine(true);runnerSearch.setHint("Search runner...");runnerSearch.setTextColor(Color.BLACK);runnerSearch.setTextSize(16);runnerSearch.setPadding(dp(10),0,dp(10),0);searchPanel.addView(runnerSearch,new LinearLayout.LayoutParams(-1,dp(48)));
+                searchResults=new ListView(getActivity());searchResults.setVisibility(View.GONE);searchPanel.addView(searchResults,new LinearLayout.LayoutParams(-1,dp(200)));
+                FrameLayout.LayoutParams searchPosition=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);searchPosition.setMargins(dp(8),dp(8),dp(8),0);mapArea.addView(searchPanel,searchPosition);
+                runnerSearch.addTextChangedListener(new android.text.TextWatcher(){
+                    @Override public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+                    @Override public void onTextChanged(CharSequence text,int start,int before,int count){
+                        if(applyingSearchSelection)return;searchResults.setVisibility(View.GONE);long request=++searchRequestId;
+                        if(pendingSearch!=null)searchHandler.removeCallbacks(pendingSearch);
+                        String query=text.toString().trim();pendingSearch=()->{if(dialog==panel){JSObject event=new JSObject();event.put("query",query);event.put("requestId",request);notifyListeners("viewerMapSearch",event);}};searchHandler.postDelayed(pendingSearch,250);
+                    }
+                    @Override public void afterTextChanged(android.text.Editable text){}
+                });
                 header.setBackground(background(Color.argb(240,255,255,255),6));
                 FrameLayout.LayoutParams selectorPosition=new FrameLayout.LayoutParams(Math.min(dp(280),getContext().getResources().getDisplayMetrics().widthPixels-dp(80)),-2,Gravity.BOTTOM|Gravity.START);
                 selectorPosition.setMargins(dp(10),0,0,dp(30));mapArea.addView(header,selectorPosition);
@@ -207,7 +245,8 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 TextView title=label(Color.BLACK,Color.TRANSPARENT);title.setText("Mile Splits");title.setTextSize(14);title.setTypeface(null,Typeface.BOLD);splits.addView(title);
                 splitScroll=new ScrollView(getActivity());splitRows=new LinearLayout(getActivity());splitRows.setOrientation(LinearLayout.VERTICAL);splitScroll.addView(splitRows);splits.addView(splitScroll);splitSignature="";
                 int cardWidth=Math.min(dp(190),getContext().getResources().getDisplayMetrics().widthPixels-dp(120));
-                FrameLayout.LayoutParams card=new FrameLayout.LayoutParams(cardWidth,-2,Gravity.TOP|Gravity.END);card.setMargins(dp(8),dp(8),dp(8),0);mapArea.addView(splits,card);
+                FrameLayout.LayoutParams card=new FrameLayout.LayoutParams(cardWidth,-2,Gravity.TOP|Gravity.END);card.setMargins(dp(8),dp(64),dp(8),0);mapArea.addView(splits,card);
+                searchPanel.bringToFront();
                 status=label(Color.WHITE,Color.rgb(90,90,90));layout.addView(status);
                 LinearLayout footer=new LinearLayout(getActivity());footer.setGravity(Gravity.CENTER_VERTICAL);footer.setBackgroundColor(Color.rgb(55,55,55));
                 stats=label(Color.WHITE,Color.TRANSPARENT);stats.setTextSize(13);footer.addView(stats,new LinearLayout.LayoutParams(0,-2,1));
@@ -217,6 +256,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 panel.setContentView(layout);panel.setOnDismissListener(d->{
                     if(dialog==panel){closePanel();JSObject event=new JSObject();if(selectedStyle[0]!=null)event.put("style",selectedStyle[0]);notifyListeners("viewerMapClosed",event);}
                 });
+                panel.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
                 panel.show();panel.getWindow().setLayout(-1,-1);ViewCompat.requestApplyInsets(layout);
                 accept(call);
                 final MapView requested=view;
@@ -241,6 +281,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     }
     @PluginMethod public void close(PluginCall call) {getActivity().runOnUiThread(()->{closePanel();call.resolve();});}
     private void closePanel() {
+        searchRequestId++;if(pendingSearch!=null){searchHandler.removeCallbacks(pendingSearch);pendingSearch=null;}
         if(locationRequest!=null){locationRequest.cancel();locationRequest=null;}
         Dialog old=dialog;dialog=null;
         if(old!=null){old.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);old.dismiss();}

@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LiveStrideNativeTrackerPlugin.class);
         registerPlugin(LiveStrideExportPlugin.class);
         registerPlugin(LiveStrideFinishedMapPlugin.class);
+        registerPlugin(LiveStrideViewerMapPlugin.class);
 
         super.onCreate(savedInstanceState);
         new Thread(() -> LiveStridePendingPointUploadJobService.cleanupOldCompletedRuns(this)).start();

@@ -34,6 +34,8 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private final ArrayList<LatLng> points=new ArrayList<>();
     private LatLng position;
     private String runId="";
+    private long recenterRevision;
+    private boolean resetZoom;
     private final ViewerMapFollowState followState=new ViewerMapFollowState();
 
     private LatLng coordinate(JSONObject p) throws Exception {
@@ -54,6 +56,8 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         if(!batch.isEmpty())pointsDirty=true;
         points.addAll(batch);runId=nextRun;position=nextPosition;
         followState.apply(call.getLong("followRevision",0L),call.getBoolean("follow",true));
+        long requestedRecenter=call.getLong("recenterRevision",0L);
+        if(requestedRecenter!=recenterRevision){recenterRevision=requestedRecenter;resetZoom=true;}
         stats.setText(ViewerMapDisplayText.compactStats(call.getArray("statsRows"),call.getString("stats","")));
         status.setText(call.getString("status",""));
         updateSplitRows(call.getArray("splitRows"));
@@ -101,12 +105,15 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         if(position==null){if(marker!=null)marker.setVisible(false);return;}
         if(marker==null)marker=map.addMarker(new MarkerOptions().position(position).title("Runner"));
         else {marker.setPosition(position);marker.setVisible(true);}
-        if(followState.following)map.moveCamera(CameraUpdateFactory.newLatLng(position));
+        if(followState.following){
+            map.moveCamera(resetZoom?CameraUpdateFactory.newLatLngZoom(position,16):CameraUpdateFactory.newLatLng(position));
+            resetZoom=false;
+        }
     }
     @PluginMethod public void open(PluginCall call) {
         getActivity().runOnUiThread(()->{
             try {
-                closePanel();points.clear();runId="";followState.reset();
+                closePanel();points.clear();runId="";followState.reset();recenterRevision=call.getLong("recenterRevision",0L);resetZoom=false;
                 final Dialog panel=new Dialog(getActivity(),android.R.style.Theme_Material_Light_NoActionBar);
                 dialog=panel;
                 LinearLayout layout=new LinearLayout(getActivity());layout.setOrientation(LinearLayout.VERTICAL);
@@ -115,7 +122,26 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     androidx.core.graphics.Insets bars=insets.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
                     v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;
                 });
-                Button close=new Button(getActivity());close.setText("Map options     Google Hybrid");close.setOnClickListener(v->panel.dismiss());layout.addView(close);
+                final String[] selectedStyle={null};
+                JSONArray mapOptions=call.getArray("mapOptions",new JSArray());
+                ArrayList<String> styleIds=new ArrayList<>(),styleNames=new ArrayList<>();
+                for(int i=0;i<mapOptions.length();i++){
+                    JSONObject option=mapOptions.getJSONObject(i);styleIds.add(option.getString("value"));styleNames.add(option.getString("label"));
+                }
+                if(!styleIds.contains("googleHybrid")){styleIds.add("googleHybrid");styleNames.add("Google Hybrid");}
+                LinearLayout header=new LinearLayout(getActivity());header.setGravity(Gravity.CENTER_VERTICAL);
+                TextView mapLabel=label(Color.BLACK,Color.TRANSPARENT);mapLabel.setText("Map:");header.addView(mapLabel);
+                Spinner selector=new Spinner(getActivity());
+                ArrayAdapter<String> adapter=new ArrayAdapter<>(getActivity(),android.R.layout.simple_spinner_dropdown_item,styleNames);
+                selector.setAdapter(adapter);selector.setSelection(styleIds.indexOf("googleHybrid"));
+                selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                    @Override public void onItemSelected(AdapterView<?> parent,View item,int index,long id){
+                        String style=styleIds.get(index);
+                        if(!style.equals("googleHybrid")){selectedStyle[0]=style;panel.dismiss();}
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent){}
+                });
+                header.addView(selector,new LinearLayout.LayoutParams(0,dp(48),1));layout.addView(header);
                 FrameLayout mapArea=new FrameLayout(getActivity());layout.addView(mapArea,new LinearLayout.LayoutParams(-1,0,1));
                 view=new MapView(getActivity());view.onCreate(null);view.onStart();view.onResume();
                 mapArea.addView(view,new FrameLayout.LayoutParams(-1,-1));
@@ -129,9 +155,9 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 stats=label(Color.WHITE,Color.TRANSPARENT);stats.setTextSize(13);footer.addView(stats,new LinearLayout.LayoutParams(0,-2,1));
                 Button recenter=new Button(getActivity());recenter.setText("Recenter");recenter.setTextColor(Color.WHITE);recenter.setTextSize(13);recenter.setBackground(background(Color.rgb(37,160,79),6));
                 LinearLayout.LayoutParams recenterSize=new LinearLayout.LayoutParams(dp(94),dp(44));recenterSize.setMargins(0,dp(6),dp(8),dp(6));footer.addView(recenter,recenterSize);
-                recenter.setOnClickListener(v->{long revision=followState.recenter();panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);render();JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapRecenter",event);});layout.addView(footer);
+                recenter.setOnClickListener(v->{long revision=followState.recenter();resetZoom=true;panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);render();JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapRecenter",event);});layout.addView(footer);
                 panel.setContentView(layout);panel.setOnDismissListener(d->{
-                    if(dialog==panel){closePanel();notifyListeners("viewerMapClosed",new JSObject());}
+                    if(dialog==panel){closePanel();JSObject event=new JSObject();if(selectedStyle[0]!=null)event.put("style",selectedStyle[0]);notifyListeners("viewerMapClosed",event);}
                 });
                 panel.show();panel.getWindow().setLayout(-1,-1);ViewCompat.requestApplyInsets(layout);
                 accept(call);
@@ -140,7 +166,9 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     if(dialog!=panel||view!=requested)return;
                     map=google;map.setMapType(GoogleMap.MAP_TYPE_HYBRID);
                     map.getUiSettings().setMapToolbarEnabled(false);map.getUiSettings().setZoomControlsEnabled(true);
-                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(position==null?new LatLng(37,-113):position,16));
+                    JSObject camera=call.getObject("camera",new JSObject());
+                    LatLng initial=position==null?new LatLng(camera.optDouble("lat",37),camera.optDouble("lon",-113)):position;
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(initial,position==null?(float)camera.optDouble("zoom",16):16));
                     map.setOnCameraMoveStartedListener(reason->{
                         if(reason==GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE||reason==GoogleMap.OnCameraMoveStartedListener.REASON_API_ANIMATION){
                             long revision=followState.gesture();panel.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);

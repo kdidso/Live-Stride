@@ -2061,8 +2061,80 @@ function addProfileRouteLayers(routeMap, points) {
   });
 }
 
+// Optional Google renderer. Data and measurements remain owned by LiveStride.
+(function(global) {
+ global.createLiveStrideGoogleViewer = function(options) {
+  let active=false,epoch=0,host=null,shell=null,gmap=null,line=null,marker=null,latest=null;
+  let sentCount=0,sentKey='',sentRun=null,timer=null,busy=false,handles=[];
+  const native=options.nativeMap;
+  const key=p=>`${p?.sequenceNum??p?.sequence_num??p?.timestamp??''}:${p?.lat}:${p?.lon}`;
+  function delta(s) {
+   const points=s.points||[];
+   const replace=s.runId!==sentRun||points.length<sentCount||(sentCount>0&&key(points[sentCount-1])!==sentKey);
+   const result={...s,points:(replace?points:points.slice(sentCount)).map(p=>({lat:p.lat,lon:p.lon})),replace};
+   return {result,count:points.length,last:key(points[points.length-1]),run:s.runId};
+  }
+  function draw(s) {
+   if(!gmap)return;
+   const d=delta(s),path=d.result.points.map(p=>({lat:p.lat,lng:p.lon}));
+   if(d.result.replace)line.setPath(path);else for(const point of path)line.getPath().push(point);
+   sentCount=d.count;sentKey=d.last;sentRun=d.run;
+   host.style.bottom=String(options.bottomInset?.()||0)+'px';
+   if(s.position){marker.setPosition({lat:s.position.lat,lng:s.position.lon});marker.setVisible(true);
+    if(s.follow)gmap.panTo({lat:s.position.lat,lng:s.position.lon});}
+   else marker.setVisible(false);
+  }
+  async function pump() {
+   timer=null;if(!active||busy||!latest)return;
+   const generation=epoch,s=latest;latest=null;busy=true;
+   try {
+    if(native){const d=delta(s);await native.update(d.result);if(epoch===generation){sentCount=d.count;sentKey=d.last;sentRun=d.run;}}
+    else draw(s);
+   } catch(e){if(active&&epoch===generation)options.onError(e);}
+   finally{busy=false;if(active&&latest&&!timer)timer=setTimeout(pump,1000);}
+  }
+  const api={
+   isActive:()=>active,
+   async show(s) {
+    active=true;const generation=++epoch;sentCount=0;sentKey='';sentRun=null;
+    if(native){
+     if(!handles.length){
+      handles.push(await native.addListener('viewerMapGesture',event=>{if(active)options.onGesture(event);}));
+      handles.push(await native.addListener('viewerMapRecenter',event=>{if(active)options.onRecenter(event);}));
+      handles.push(await native.addListener('viewerMapClosed',()=>{if(active){api.hide();options.onClose();}}));
+     }
+     if(!active||epoch!==generation)return;
+     const d=delta(s);await native.open(d.result);
+     if(!active||epoch!==generation){if(!active)await native.close();return;}
+     sentCount=d.count;sentKey=d.last;sentRun=d.run;
+    }else{
+     const maps=await options.loadMaps();if(!active||epoch!==generation)return;
+     shell=document.createElement('div');shell.style.cssText='position:absolute;inset:0;z-index:2;background:#e5e3df;';
+     host=document.createElement('div');host.id='google-viewer-map';host.style.cssText='position:absolute;inset:0;';
+     host.style.bottom=String(options.bottomInset?.()||0)+'px';shell.appendChild(host);options.container.appendChild(shell);
+     gmap=new maps.Map(host,{center:s.position?{lat:s.position.lat,lng:s.position.lon}:{lat:37,lng:-113},zoom:16,mapTypeId:'hybrid',tilt:0,gestureHandling:'greedy',mapTypeControl:false,streetViewControl:false,fullscreenControl:false});
+     line=new maps.Polyline({map:gmap,path:[],strokeColor:'#b000ff',strokeOpacity:.9,strokeWeight:4,clickable:false});
+     marker=new maps.Marker({map:gmap,visible:false});
+     maps.event.addListener(gmap,'dragstart',()=>options.onGesture());
+     host.addEventListener('wheel',()=>options.onGesture(),{passive:true});
+     host.addEventListener('touchmove',()=>options.onGesture(),{passive:true});
+     host.addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','+','-','='].includes(e.key))options.onGesture();});
+     host.addEventListener('click',e=>{if((e.target.closest?.('button')?.getAttribute('aria-label')||'').toLowerCase().includes('zoom'))options.onGesture();});
+     draw(s);
+    }
+   },
+   sync(s){if(!active)return;latest=s;if(!timer&&!busy)timer=setTimeout(pump,1000);},
+   hide(){active=false;epoch++;latest=null;if(timer)clearTimeout(timer);timer=null;
+    if(native)native.close().catch(()=>{});
+    if(gmap){global.google?.maps?.event?.clearInstanceListeners(gmap);line?.setMap(null);marker?.setMap(null);gmap=null;line=null;marker=null;}
+    shell?.remove();shell=null;host=null;
+   }
+  };return api;
+ };
+})(window);
+
 // Restricted public browser key; Google Maps is loaded only on explicit selection.
-const FINISHED_GOOGLE_MAPS_KEY = "AIzaSyAHL6o_Vl3UR4XxitTKaj_HX10bqDgGcxY";
+const FINISHED_GOOGLE_MAPS_KEY = "AIzaSyCX80SDl3On_OdnkiYbYb6keOgQlJ_ehCk";
 let finishedGoogleMapsPromise = null;
 const finishedGoogleFailureListeners = new Set();
 
@@ -3215,6 +3287,8 @@ function isCurrentViewerSession(session) {
 
 // -> Mode switching
 function setMode(mode) {
+  if(mode!=="viewer")closeGoogleHybridViewer();
+  const hybridOption=document.querySelector('#layerSelect option[value="googleHybrid"]');if(hybridOption)hybridOption.disabled=mode!=="viewer";
   if (mode !== "viewer" && document.body.classList.contains("viewer-mode")) {
     stopViewerSession();
     resetRunDisplay();
@@ -3341,6 +3415,7 @@ recenterBtn.onclick = () => {
   if (viewerMarker) {
     viewerFollowing = true;
     updateViewerWakeLock();
+    if(googleHybridViewer?.isActive()){googleHybridFollowRevision++;syncGoogleHybridViewer();return;}
     map.flyTo({ center: viewerMarker.getLngLat(), zoom: 16 });
   }
 };
@@ -3845,6 +3920,7 @@ function updateStatsDisplay(distanceMi, instPace, avgPace, elapsedMs, elevationF
       <span>${distHtml}</span><span class="stats-separator">|</span><span>${paceHtml}</span><span class="stats-separator">|</span><span>${avgHtml}</span>
     </div>
   `;
+  syncGoogleHybridViewer();
 }
 
 function setViewerGpsVerification(verifying) {
@@ -3970,6 +4046,7 @@ function hideViewerStatusSoon(message = null, delayMs = 3000) {
 }
 
 function addOrUpdatePath() {
+  syncGoogleHybridViewer();
   if (!mapStyleReady || !map?.isStyleLoaded?.()) {
     runPathRenderPending = true;
     return false;
@@ -4120,6 +4197,7 @@ function getLatestSequencePoint(points) {
 }
 
 function addOrUpdateNativePath() {
+  syncGoogleHybridViewer();
   if (!mapStyleReady || !map?.isStyleLoaded?.()) {
     nativePathRenderPending = true;
     return false;
@@ -4169,6 +4247,7 @@ function addOrUpdateNativePath() {
 }
 
 function clearRunPathLayer() {
+  syncGoogleHybridViewer();
   if (!mapStyleReady || !map?.isStyleLoaded?.()) {
     runPathRenderPending = false;
     return;
@@ -4183,6 +4262,7 @@ function clearRunPathLayer() {
 }
 
 function clearNativeRunPathLayer() {
+  syncGoogleHybridViewer();
   nativePathRenderPending = false;
   if (!mapStyleReady || !map?.isStyleLoaded?.()) {
     return;
@@ -5531,6 +5611,7 @@ function resetRunDisplay() {
   updateViewerWakeLock();
   statsBar.style.display = "none";
   statsBar.innerHTML = "";
+  syncGoogleHybridViewer();
 }
 
 function updateSupabaseViewerStats() {
@@ -6130,6 +6211,7 @@ async function getCurrentPrivateRunData() {
 }
 
 async function viewPrivateRunById(runId) {
+  googleHybridRouteSource="path";
   setMode("viewer");
   const viewerSession = beginViewerSession(runId);
   const runData = await getPrivateRunDataById(runId);
@@ -7275,7 +7357,8 @@ function updateViewerFromNativePoint(pt) {
   }
 
   updateViewerWakeLock();
-  if (viewerFollowing) {
+  syncGoogleHybridViewer();
+  if (viewerFollowing && !googleHybridViewer?.isActive()) {
     map.flyTo({
       center: [nativePoint.lon, nativePoint.lat],
       zoom: 16
@@ -7442,6 +7525,7 @@ async function startNativePathComparison(runId, viewerSession = null) {
 }
 
 async function trackRunnerSupabase(runId, isLive = false, trackedRunnerName = null) {
+  googleHybridRouteSource="native";
   const viewerSession = beginViewerSession(runId);
   currentViewerRunIsLive = Boolean(isLive);
   setViewerGpsVerification(false);
@@ -7641,7 +7725,7 @@ activeSupabaseChannel = supabaseClient
         viewerMarker.setLngLat([pt.lon, pt.lat]);
       }
 
-      if (viewerFollowing) {
+      if (viewerFollowing && !googleHybridViewer?.isActive()) {
         map.flyTo({ center: [pt.lon, pt.lat], zoom: 16 });
       }
        */
@@ -7723,6 +7807,7 @@ viewerConnectionWatchId = setInterval(() => {
 
 // -> Firebase legacy fallback viewer function kept for older Firebase-only runs
 function trackRunner(key) {
+  googleHybridRouteSource="path";
   const viewerSession = beginViewerSession(key);
   currentViewerRunIsLive = null;
 
@@ -7811,7 +7896,7 @@ function trackRunner(key) {
     }
 
     updateViewerWakeLock();
-    if (viewerFollowing) {
+    if (viewerFollowing && !googleHybridViewer?.isActive()) {
       map.flyTo({ center: data.current, zoom: 16 });
     }
   });
@@ -7841,7 +7926,57 @@ function trackRunner(key) {
   }
 }
 
+
+let googleHybridViewer = null;
+let googleHybridFollowRevision=0;
+let googleHybridRouteSource="native";
+let googleHybridPreviousStyle = DEFAULT_STYLE_KEY;
+function googleHybridSnapshot() {
+  const points=googleHybridRouteSource==="native"?nativePathCoords:pathCoords;
+  const p=getLatestSequencePoint(points);
+  return {
+    runId:String(selectedRunner||activeRunId||'viewer')+':'+String(typeof viewerSessionGeneration==='undefined'?'':viewerSessionGeneration),
+    points,
+    position:p?{lat:p.lat,lon:p.lon}:null,
+    follow:viewerFollowing,followRevision:googleHybridFollowRevision,
+    stats:statsBar?.innerText||'',
+    splits:document.getElementById('mileSplitsPanel')?.innerText||'',
+    status:viewerStatusEl?.style.display==='block'?viewerStatusEl.textContent:''
+  };
+}
+function syncGoogleHybridViewer() {
+  if(googleHybridViewer?.isActive())googleHybridViewer.sync(googleHybridSnapshot());
+}
+function closeGoogleHybridViewer() {
+  if(!googleHybridViewer?.isActive())return;
+  googleHybridViewer.hide();
+  layerSelect.value=googleHybridPreviousStyle;
+  const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';
+}
+function googleHybridAuthFailure(){if(googleHybridViewer?.isActive()){closeGoogleHybridViewer();showViewerStatus("Google Hybrid authorization failed. Showing the previous map.","warn");}}
+async function openGoogleHybridViewer() {
+  if(!document.body.classList.contains('viewer-mode'))return;
+  const nativeMap=window.Capacitor?.isNativePlatform?.()?window.Capacitor.Plugins.LiveStrideViewerMap:null;
+  if(nativeMap&&!viewerMarker){layerSelect.value=googleHybridPreviousStyle;showViewerStatus('Select a runner before opening Google Hybrid.','info');return;}
+  if(!googleHybridViewer)googleHybridViewer=window.createLiveStrideGoogleViewer({
+    nativeMap,container:document.getElementById('map'),bottomInset:()=>Math.max(80,statsBar?.getBoundingClientRect?.().height||0)+24,loadMaps:()=>loadFinishedGoogleMaps(),
+    onGesture:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=false;updateViewerWakeLock();syncGoogleHybridViewer();},
+    onRecenter:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=true;updateViewerWakeLock();syncGoogleHybridViewer();},
+    onClose:()=>{layerSelect.value=googleHybridPreviousStyle;const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';if(viewerFollowing&&viewerMarker)map.flyTo({center:viewerMarker.getLngLat(),zoom:16});},
+    onError:()=>{closeGoogleHybridViewer();showViewerStatus('Google Hybrid is unavailable. Showing the previous map.','warn');}
+  });
+  finishedGoogleFailureListeners.add(googleHybridAuthFailure);
+  try{
+    const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='hidden';
+    await googleHybridViewer.show(googleHybridSnapshot());
+  }catch(error){closeGoogleHybridViewer();showViewerStatus('Google Hybrid is unavailable. Showing the previous map.','warn');}
+}
+
 layerSelect.addEventListener("change", () => {
+  if(layerSelect.value==='googleHybrid'){openGoogleHybridViewer();return;}
+  const requestedStyle=layerSelect.value;
+  closeGoogleHybridViewer();
+  layerSelect.value=requestedStyle;googleHybridPreviousStyle=requestedStyle;
   const selectedStyleKey = layerSelect.value === "liveStride" && !liveStridePmtilesReady
     ? "satellite"
     : layerSelect.value;

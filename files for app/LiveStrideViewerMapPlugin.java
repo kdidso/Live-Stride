@@ -44,6 +44,14 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private long recenterRevision;
     private boolean resetZoom;
     private CancellationTokenSource locationRequest;
+    private Marker userLocationMarker;
+    private BitmapDescriptor userLocationIcon(){
+        int size=dp(22);android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.WHITE);canvas.drawCircle(size/2f,size/2f,dp(9),paint);
+        paint.setColor(Color.rgb(66,133,244));canvas.drawCircle(size/2f,size/2f,dp(7),paint);
+        return BitmapDescriptorFactory.fromBitmap(bitmap);
+    }
     private boolean hasViewerLocationPermission(){
         return androidx.core.content.ContextCompat.checkSelfPermission(getContext(),Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED
             ||androidx.core.content.ContextCompat.checkSelfPermission(getContext(),Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED;
@@ -72,7 +80,10 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                         if(location==null){Toast.makeText(getContext(),"Could not find your location. Try again outdoors.",Toast.LENGTH_LONG).show();call.reject("Location unavailable");return;}
                         long revision=followState.gesture();requested.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);
-                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(location.getLatitude(),location.getLongitude()),17));call.resolve();
+                        LatLng viewerLocation=new LatLng(location.getLatitude(),location.getLongitude());
+                        if(userLocationMarker==null)userLocationMarker=map.addMarker(new MarkerOptions().position(viewerLocation).title("Your location").anchor(.5f,.5f).zIndex(1000).icon(userLocationIcon()));
+                        else userLocationMarker.setPosition(viewerLocation);
+                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(viewerLocation,17));call.resolve();
                     }).addOnFailureListener(error->{Toast.makeText(getContext(),"Could not find your location.",Toast.LENGTH_LONG).show();call.reject("Location unavailable",error);});
             }catch(SecurityException error){call.reject("Location permission denied",error);}
         });
@@ -234,7 +245,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         Dialog old=dialog;dialog=null;
         if(old!=null){old.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);old.dismiss();}
         if(view!=null){view.onPause();view.onStop();view.onDestroy();}
-        view=null;map=null;routes.clear();renderedCount=0;pointsDirty=true;marker=null;points.clear();
+        view=null;map=null;routes.clear();renderedCount=0;pointsDirty=true;marker=null;userLocationMarker=null;points.clear();
     }
     @Override protected void handleOnPause(){if(view!=null)view.onPause();super.handleOnPause();}
     @Override protected void handleOnResume(){super.handleOnResume();if(view!=null)view.onResume();}

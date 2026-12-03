@@ -8017,7 +8017,7 @@ async function openGoogleHybridViewer() {
     },
     onGesture:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=false;updateViewerWakeLock();syncGoogleHybridViewer();},
     onRecenter:event=>{googleHybridRecenterRevision++;googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=true;updateViewerWakeLock();syncGoogleHybridViewer();},
-    onClose:event=>{layerSelect.value=googleHybridPreviousStyle;const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';if(event?.style&&Array.from(layerSelect.options).some(option=>option.value===event.style)){layerSelect.value=event.style;layerSelect.dispatchEvent(new Event('change'));}else if(viewerFollowing&&viewerMarker)map.flyTo({center:viewerMarker.getLngLat(),zoom:16});},
+    onClose:event=>{layerSelect.value=googleHybridPreviousStyle;const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';if(event?.action==='runner'){runnerModeBtn.click();return;}if(event?.action==='gpx'){viewerGpxBtn.click();return;}if(event?.style&&Array.from(layerSelect.options).some(option=>option.value===event.style)){layerSelect.value=event.style;layerSelect.dispatchEvent(new Event('change'));}else if(viewerFollowing&&viewerMarker)map.flyTo({center:viewerMarker.getLngLat(),zoom:16});},
     onLocationError:()=>showViewerStatus('Could not find your location. Check location permission and try again.','warn'),
     onError:()=>{closeGoogleHybridViewer();showViewerStatus('Google Hybrid is unavailable. Showing the previous map.','warn');}
   });

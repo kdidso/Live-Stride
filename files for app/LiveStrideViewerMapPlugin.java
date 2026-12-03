@@ -11,6 +11,13 @@ import android.view.*;
 import android.widget.*;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import android.Manifest;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
+import com.google.android.gms.location.CurrentLocationRequest;
+import com.google.android.gms.tasks.CancellationTokenSource;
 import com.google.android.gms.maps.*;
 import com.google.android.gms.maps.model.*;
 import org.json.JSONArray;
@@ -18,7 +25,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 
 /** A display-only Google Hybrid panel, fed by the existing WebView viewer. */
-@CapacitorPlugin(name="LiveStrideViewerMap")
+@CapacitorPlugin(name="LiveStrideViewerMap",permissions={@Permission(alias="viewerLocation",strings={Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION})})
 public class LiveStrideViewerMapPlugin extends Plugin {
     private Dialog dialog;
     private MapView view;
@@ -36,6 +43,40 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private String runId="";
     private long recenterRevision;
     private boolean resetZoom;
+    private CancellationTokenSource locationRequest;
+    private boolean hasViewerLocationPermission(){
+        return androidx.core.content.ContextCompat.checkSelfPermission(getContext(),Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED
+            ||androidx.core.content.ContextCompat.checkSelfPermission(getContext(),Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod public void locate(PluginCall call) {
+        if(!hasViewerLocationPermission()){requestPermissionForAlias("viewerLocation",call,"locationPermissionResult");return;}
+        locateWithPermission(call);
+    }
+    @PermissionCallback private void locationPermissionResult(PluginCall call){
+        if(hasViewerLocationPermission())locateWithPermission(call);
+        else {Toast.makeText(getContext(),"Location permission is needed to center on you.",Toast.LENGTH_LONG).show();call.reject("Location permission denied");}
+    }
+    private void locateWithPermission(PluginCall call){
+        getActivity().runOnUiThread(()->{
+            if(dialog==null||map==null){call.reject("Map is not ready");return;}
+            final Dialog requested=dialog;
+            if(locationRequest!=null)locationRequest.cancel();
+            locationRequest=new CancellationTokenSource();
+            final CancellationTokenSource requestToken=locationRequest;
+            try{
+                CurrentLocationRequest request=new CurrentLocationRequest.Builder().setPriority(Priority.PRIORITY_HIGH_ACCURACY).setDurationMillis(15000).setMaxUpdateAgeMillis(10000).build();
+                LocationServices.getFusedLocationProviderClient(getActivity()).getCurrentLocation(request,locationRequest.getToken())
+                    .addOnSuccessListener(location->{
+                        if(requestToken.getToken().isCancellationRequested()||dialog!=requested||map==null){call.resolve();return;}
+                        if(location==null){Toast.makeText(getContext(),"Could not find your location. Try again outdoors.",Toast.LENGTH_LONG).show();call.reject("Location unavailable");return;}
+                        long revision=followState.gesture();requested.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);
+                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(location.getLatitude(),location.getLongitude()),17));call.resolve();
+                    }).addOnFailureListener(error->{Toast.makeText(getContext(),"Could not find your location.",Toast.LENGTH_LONG).show();call.reject("Location unavailable",error);});
+            }catch(SecurityException error){call.reject("Location permission denied",error);}
+        });
+    }
     private final ViewerMapFollowState followState=new ViewerMapFollowState();
 
     private LatLng coordinate(JSONObject p) throws Exception {
@@ -141,10 +182,16 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     }
                     @Override public void onNothingSelected(AdapterView<?> parent){}
                 });
-                header.addView(selector,new LinearLayout.LayoutParams(0,dp(48),1));layout.addView(header);
+                header.addView(selector,new LinearLayout.LayoutParams(0,dp(40),1));
                 FrameLayout mapArea=new FrameLayout(getActivity());layout.addView(mapArea,new LinearLayout.LayoutParams(-1,0,1));
                 view=new MapView(getActivity());view.onCreate(null);view.onStart();view.onResume();
                 mapArea.addView(view,new FrameLayout.LayoutParams(-1,-1));
+                header.setBackground(background(Color.argb(240,255,255,255),6));
+                FrameLayout.LayoutParams selectorPosition=new FrameLayout.LayoutParams(Math.min(dp(280),getContext().getResources().getDisplayMetrics().widthPixels-dp(80)),-2,Gravity.BOTTOM|Gravity.START);
+                selectorPosition.setMargins(dp(10),0,0,dp(30));mapArea.addView(header,selectorPosition);
+                Button locate=new Button(getActivity());locate.setText("⌖");locate.setTextSize(24);locate.setTextColor(Color.DKGRAY);locate.setBackground(background(Color.WHITE,4));locate.setContentDescription("Center on my location");
+                FrameLayout.LayoutParams locatePosition=new FrameLayout.LayoutParams(dp(44),dp(44),Gravity.BOTTOM|Gravity.END);locatePosition.setMargins(0,0,dp(10),dp(125));mapArea.addView(locate,locatePosition);
+                locate.setOnClickListener(v->notifyListeners("viewerMapLocate",new JSObject()));
                 splits=new LinearLayout(getActivity());splits.setOrientation(LinearLayout.VERTICAL);splits.setBackground(background(Color.WHITE,8));splits.setElevation(dp(4));
                 TextView title=label(Color.BLACK,Color.TRANSPARENT);title.setText("Mile Splits");title.setTextSize(14);title.setTypeface(null,Typeface.BOLD);splits.addView(title);
                 splitScroll=new ScrollView(getActivity());splitRows=new LinearLayout(getActivity());splitRows.setOrientation(LinearLayout.VERTICAL);splitScroll.addView(splitRows);splits.addView(splitScroll);splitSignature="";
@@ -155,7 +202,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 stats=label(Color.WHITE,Color.TRANSPARENT);stats.setTextSize(13);footer.addView(stats,new LinearLayout.LayoutParams(0,-2,1));
                 Button recenter=new Button(getActivity());recenter.setText("Recenter");recenter.setTextColor(Color.WHITE);recenter.setTextSize(13);recenter.setBackground(background(Color.rgb(37,160,79),6));
                 LinearLayout.LayoutParams recenterSize=new LinearLayout.LayoutParams(dp(94),dp(44));recenterSize.setMargins(0,dp(6),dp(8),dp(6));footer.addView(recenter,recenterSize);
-                recenter.setOnClickListener(v->{long revision=followState.recenter();resetZoom=true;panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);render();JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapRecenter",event);});layout.addView(footer);
+                recenter.setOnClickListener(v->{if(locationRequest!=null)locationRequest.cancel();long revision=followState.recenter();resetZoom=true;panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);render();JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapRecenter",event);});layout.addView(footer);
                 panel.setContentView(layout);panel.setOnDismissListener(d->{
                     if(dialog==panel){closePanel();JSObject event=new JSObject();if(selectedStyle[0]!=null)event.put("style",selectedStyle[0]);notifyListeners("viewerMapClosed",event);}
                 });
@@ -171,7 +218,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                     map.moveCamera(CameraUpdateFactory.newLatLngZoom(initial,position==null?(float)camera.optDouble("zoom",16):16));
                     map.setOnCameraMoveStartedListener(reason->{
                         if(reason==GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE||reason==GoogleMap.OnCameraMoveStartedListener.REASON_API_ANIMATION){
-                            long revision=followState.gesture();panel.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);
+                            if(locationRequest!=null)locationRequest.cancel();long revision=followState.gesture();panel.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);JSObject event=new JSObject();event.put("revision",revision);notifyListeners("viewerMapGesture",event);
                         }
                     });render();
                 });call.resolve();
@@ -183,6 +230,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     }
     @PluginMethod public void close(PluginCall call) {getActivity().runOnUiThread(()->{closePanel();call.resolve();});}
     private void closePanel() {
+        if(locationRequest!=null){locationRequest.cancel();locationRequest=null;}
         Dialog old=dialog;dialog=null;
         if(old!=null){old.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);old.dismiss();}
         if(view!=null){view.onPause();view.onStop();view.onDestroy();}

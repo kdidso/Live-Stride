@@ -485,7 +485,7 @@
     <label for="layerSelect">Map:</label>
     <select id="layerSelect">
       <option value="liveStride" selected>LiveStride</option>
-      <option value="googleHybrid" disabled>Google Hybrid</option>
+      <option value="googleHybrid">Google Hybrid</option>
       <option value="arcgisHybrid">ArcGIS Hybrid</option>
       <option value="satellite">Satellite</option>
       <option value="streets">Streets</option>
@@ -3132,7 +3132,6 @@ async function saveGpxToProfile(gpx, metadata, analysis = null, onStatus = null)
 
     function setMode(mode) {
   if(mode!=="viewer")closeGoogleHybridViewer();
-  const hybridOption=document.querySelector('#layerSelect option[value="googleHybrid"]');if(hybridOption)hybridOption.disabled=mode!=="viewer";
       const controls = document.getElementById("controls");
       const searchBar = document.getElementById("searchBar");
 
@@ -6145,7 +6144,7 @@ function closeGoogleHybridViewer() {
 }
 function googleHybridAuthFailure(){if(googleHybridViewer?.isActive()){closeGoogleHybridViewer();showViewerStatus("Google Hybrid authorization failed. Showing the previous map.","warn");}}
 async function openGoogleHybridViewer() {
-  if(!document.body.classList.contains('viewer-mode'))return;
+  if(!document.body.classList.contains('viewer-mode'))setMode("viewer");
   const nativeMap=window.Capacitor?.isNativePlatform?.()?window.Capacitor.Plugins.LiveStrideViewerMap:null;
   if(nativeMap&&!viewerMarker){layerSelect.value=googleHybridPreviousStyle;showViewerStatus('Select a runner before opening Google Hybrid.','info');return;}
   if(!googleHybridViewer)googleHybridViewer=window.createLiveStrideGoogleViewer({

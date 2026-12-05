@@ -46,6 +46,22 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private CancellationTokenSource locationRequest;
     private Marker userLocationMarker;
     private EditText runnerSearch;
+    private LinearLayout searchPanel,viewerActions;
+    private String actionsSignature="";
+    private boolean actionBusy;
+    @PluginMethod public void resume(PluginCall call){getActivity().runOnUiThread(()->{actionBusy=false;if(dialog!=null)dialog.show();call.resolve();});}
+    private void updateModeControls(PluginCall call)throws Exception{
+        boolean viewer=call.getString("mode","viewer").equals("viewer");searchPanel.setVisibility(viewer?View.VISIBLE:View.GONE);
+        FrameLayout.LayoutParams actionsPosition=(FrameLayout.LayoutParams)viewerActions.getLayoutParams();actionsPosition.topMargin=dp(viewer?64:8);viewerActions.setLayoutParams(actionsPosition);
+        FrameLayout.LayoutParams splitPosition=(FrameLayout.LayoutParams)splits.getLayoutParams();splitPosition.topMargin=dp(viewer?64:8);splits.setLayoutParams(splitPosition);
+        JSONArray actions=call.getArray("actions",new JSArray());String signature=actions.toString();if(signature.equals(actionsSignature))return;actionsSignature=signature;viewerActions.removeAllViews();
+        for(int i=0;i<actions.length();i++){
+            JSONObject action=actions.getJSONObject(i);if(!action.optBoolean("visible"))continue;
+            String id=action.getString("id");Button button=new Button(getActivity());button.setText(action.getString("label"));button.setAllCaps(false);button.setTextSize(14);button.setTextColor(Color.WHITE);button.setEnabled(!action.optBoolean("disabled"));button.setAlpha(button.isEnabled()?1f:.45f);button.setBackground(background(Color.rgb(0,123,255),6));
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(140),dp(42));size.bottomMargin=dp(6);viewerActions.addView(button,size);
+            button.setOnClickListener(v->{if(actionBusy||dialog==null)return;actionBusy=true;dialog.hide();JSObject event=new JSObject();event.put("id",id);notifyListeners("viewerMapAction",event);});
+        }
+    }
     private ListView searchResults;
     private long searchRequestId;
     private boolean applyingSearchSelection;
@@ -138,6 +154,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         stats.setText(ViewerMapDisplayText.compactStats(call.getArray("statsRows"),call.getString("stats","")));
         status.setText(call.getString("status",""));
         updateSplitRows(call.getArray("splitRows"));
+        updateModeControls(call);
         status.setVisibility(status.getText().length()>0?View.VISIBLE:View.GONE);
         if(dialog!=null&&dialog.getWindow()!=null){
             if(followState.following)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -222,7 +239,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 FrameLayout mapArea=new FrameLayout(getActivity());layout.addView(mapArea,new LinearLayout.LayoutParams(-1,0,1));
                 view=new MapView(getActivity());view.onCreate(null);view.onStart();view.onResume();
                 mapArea.addView(view,new FrameLayout.LayoutParams(-1,-1));
-                LinearLayout searchPanel=new LinearLayout(getActivity());searchPanel.setOrientation(LinearLayout.VERTICAL);searchPanel.setElevation(dp(8));searchPanel.setBackground(background(Color.WHITE,6));
+                searchPanel=new LinearLayout(getActivity());searchPanel.setOrientation(LinearLayout.VERTICAL);searchPanel.setElevation(dp(8));searchPanel.setBackground(background(Color.WHITE,6));
                 runnerSearch=new EditText(getActivity());runnerSearch.setSingleLine(true);runnerSearch.setHint("Search runner...");runnerSearch.setTextColor(Color.BLACK);runnerSearch.setTextSize(16);runnerSearch.setPadding(dp(10),0,dp(10),0);searchPanel.addView(runnerSearch,new LinearLayout.LayoutParams(-1,dp(48)));
                 searchResults=new ListView(getActivity());searchResults.setVisibility(View.GONE);searchPanel.addView(searchResults,new LinearLayout.LayoutParams(-1,dp(200)));
                 FrameLayout.LayoutParams searchPosition=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);searchPosition.setMargins(dp(8),dp(8),dp(8),0);mapArea.addView(searchPanel,searchPosition);
@@ -246,12 +263,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
                 splitScroll=new ScrollView(getActivity());splitRows=new LinearLayout(getActivity());splitRows.setOrientation(LinearLayout.VERTICAL);splitScroll.addView(splitRows);splits.addView(splitScroll);splitSignature="";
                 int cardWidth=Math.min(dp(190),getContext().getResources().getDisplayMetrics().widthPixels-dp(120));
                 FrameLayout.LayoutParams card=new FrameLayout.LayoutParams(cardWidth,-2,Gravity.TOP|Gravity.END);card.setMargins(dp(8),dp(64),dp(8),0);mapArea.addView(splits,card);
-                LinearLayout viewerActions=new LinearLayout(getActivity());viewerActions.setOrientation(LinearLayout.VERTICAL);
-                for(String action:new String[]{"runner","gpx"}){
-                    Button button=new Button(getActivity());button.setText(action.equals("runner")?"Runner":"Get GPX File");button.setAllCaps(false);button.setTextSize(14);button.setTextColor(Color.WHITE);button.setBackground(background(Color.rgb(0,123,255),6));
-                    LinearLayout.LayoutParams buttonSize=new LinearLayout.LayoutParams(dp(140),dp(42));buttonSize.bottomMargin=dp(8);viewerActions.addView(button,buttonSize);
-                    button.setOnClickListener(v->{selectedAction[0]=action;panel.dismiss();});
-                }
+                viewerActions=new LinearLayout(getActivity());viewerActions.setOrientation(LinearLayout.VERTICAL);actionsSignature="";actionBusy=false;
                 FrameLayout.LayoutParams actionsPosition=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START);actionsPosition.setMargins(dp(8),dp(64),0,0);mapArea.addView(viewerActions,actionsPosition);
                 searchPanel.bringToFront();
                 status=label(Color.WHITE,Color.rgb(90,90,90));layout.addView(status);

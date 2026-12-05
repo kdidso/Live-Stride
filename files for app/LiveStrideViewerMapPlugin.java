@@ -53,14 +53,41 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private void updateModeControls(PluginCall call)throws Exception{
         boolean viewer=call.getString("mode","viewer").equals("viewer");searchPanel.setVisibility(viewer?View.VISIBLE:View.GONE);
         FrameLayout.LayoutParams actionsPosition=(FrameLayout.LayoutParams)viewerActions.getLayoutParams();actionsPosition.topMargin=dp(viewer?64:8);viewerActions.setLayoutParams(actionsPosition);
-        FrameLayout.LayoutParams splitPosition=(FrameLayout.LayoutParams)splits.getLayoutParams();splitPosition.topMargin=dp(viewer?64:8);splits.setLayoutParams(splitPosition);
+        FrameLayout.LayoutParams splitPosition=(FrameLayout.LayoutParams)splits.getLayoutParams();splitPosition.topMargin=dp(viewer?64:154);splits.setLayoutParams(splitPosition);
         JSONArray actions=call.getArray("actions",new JSArray());String signature=actions.toString();if(signature.equals(actionsSignature))return;actionsSignature=signature;viewerActions.removeAllViews();
-        for(int i=0;i<actions.length();i++){
-            JSONObject action=actions.getJSONObject(i);if(!action.optBoolean("visible"))continue;
-            String id=action.getString("id");Button button=new Button(getActivity());button.setText(action.getString("label"));button.setAllCaps(false);button.setTextSize(14);button.setTextColor(Color.WHITE);button.setEnabled(!action.optBoolean("disabled"));button.setAlpha(button.isEnabled()?1f:.45f);button.setBackground(background(Color.rgb(0,123,255),6));
-            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(140),dp(42));size.bottomMargin=dp(6);viewerActions.addView(button,size);
-            button.setOnClickListener(v->{if(actionBusy||dialog==null)return;actionBusy=true;dialog.hide();JSObject event=new JSObject();event.put("id",id);notifyListeners("viewerMapAction",event);});
+        java.util.LinkedHashMap<String,JSONObject> visible=new java.util.LinkedHashMap<>();
+        for(int i=0;i<actions.length();i++){JSONObject action=actions.getJSONObject(i);if(action.optBoolean("visible"))visible.put(action.getString("id"),action);}
+        if(viewer){
+            for(JSONObject action:visible.values()){LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(140),dp(42));size.bottomMargin=dp(6);viewerActions.addView(actionButton(action),size);}
+        }else{
+            int width=Math.min(dp(240),getContext().getResources().getDisplayMetrics().widthPixels-dp(24));
+            int column=(width-dp(8))/2;
+            addActionRow(visible,column,"runnerModeBtn","viewerModeBtn");
+            addActionRow(visible,column,"startBtn","stopBtn");
+            addActionRow(visible,column,"broadcastBtn","toggleBroadcast");
+            for(JSONObject action:visible.values()){
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(width,dp(38));size.bottomMargin=dp(8);viewerActions.addView(actionButton(action),size);
+            }
         }
+    }
+    private void dispatchMapAction(String id){
+        if(actionBusy||dialog==null)return;actionBusy=true;dialog.hide();JSObject event=new JSObject();event.put("id",id);notifyListeners("viewerMapAction",event);
+    }
+    private View actionButton(JSONObject action)throws Exception{
+        String id=action.getString("id");
+        if(id.equals("toggleBroadcast")){
+            CheckBox toggle=new CheckBox(getActivity());toggle.setContentDescription("Broadcast run publicly");toggle.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.rgb(0,123,255)));toggle.setBackground(background(Color.WHITE,6));toggle.setChecked(action.optBoolean("checked"));toggle.setEnabled(!action.optBoolean("disabled"));toggle.setPadding(dp(8),0,0,0);
+            toggle.setOnCheckedChangeListener((button,checked)->dispatchMapAction(id));return toggle;
+        }
+        Button button=new Button(getActivity());button.setText(action.getString("label"));button.setAllCaps(false);button.setTextSize(14);button.setTextColor(Color.WHITE);button.setEnabled(!action.optBoolean("disabled"));button.setPadding(0,0,0,0);button.setMinimumWidth(0);button.setMinWidth(0);button.setMinimumHeight(0);button.setMinHeight(0);button.setBackground(background(button.isEnabled()?Color.rgb(0,123,255):Color.rgb(136,136,136),6));button.setOnClickListener(v->dispatchMapAction(id));return button;
+    }
+    private void addActionRow(java.util.Map<String,JSONObject> actions,int column,String leftId,String rightId)throws Exception{
+        JSONObject left=actions.remove(leftId),right=actions.remove(rightId);if(left==null&&right==null)return;
+        LinearLayout row=new LinearLayout(getActivity());row.setOrientation(LinearLayout.HORIZONTAL);
+        View first=left==null?new View(getActivity()):actionButton(left);
+        LinearLayout.LayoutParams firstSize=new LinearLayout.LayoutParams(column,dp(38));firstSize.rightMargin=dp(8);row.addView(first,firstSize);
+        if(right!=null)row.addView(actionButton(right),new LinearLayout.LayoutParams(rightId.equals("toggleBroadcast")?dp(44):column,dp(38)));
+        LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-2,-2);rowSize.bottomMargin=dp(8);viewerActions.addView(row,rowSize);
     }
     private ListView searchResults;
     private long searchRequestId;

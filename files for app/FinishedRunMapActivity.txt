@@ -14,6 +14,7 @@ import java.util.ArrayList;
 /** Display-only satellite viewer: never changes tracking or saved measurements. */
 public class FinishedRunMapActivity extends AppCompatActivity {
     private File routeFile;
+    private GoogleWebMapView webMap;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setTitle("Finished run · Satellite");
@@ -31,6 +32,13 @@ public class FinishedRunMapActivity extends AppCompatActivity {
             ArrayList<LatLng> path = new ArrayList<>();
             for (int i = 0; i < data.length(); i++) path.add(new LatLng(data.getJSONObject(i).getDouble("lat"), data.getJSONObject(i).getDouble("lon")));
             if (path.size() < 2) throw new IllegalArgumentException();
+            if(com.google.android.gms.common.GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this)!=0){
+                webMap=new GoogleWebMapView(this,false,new GoogleWebMapView.Listener(){
+                    public void gesture(){}
+                    public void loaded(){android.util.Log.i("LiveStrideGoogleWeb","Profile tiles loaded");}
+                    public void error(String message){Toast.makeText(FinishedRunMapActivity.this,"Google map could not load: "+message,Toast.LENGTH_LONG).show();}
+                });setContentView(webMap);webMap.route(path);webMap.fit();return;
+            }
             SupportMapFragment fragment = (SupportMapFragment) getSupportFragmentManager().findFragmentByTag("satellite");
             if (fragment == null) {
                 fragment = SupportMapFragment.newInstance();
@@ -56,6 +64,7 @@ public class FinishedRunMapActivity extends AppCompatActivity {
     @Override public boolean onSupportNavigateUp() { finish(); return true; }
     @Override protected void onDestroy() {
         if (isFinishing() && routeFile != null) routeFile.delete();
+        if(webMap!=null){webMap.dispose();webMap=null;}
         super.onDestroy();
     }
 }

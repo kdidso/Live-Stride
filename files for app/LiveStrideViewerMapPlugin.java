@@ -49,6 +49,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     private LinearLayout searchPanel,viewerActions;
     private String actionsSignature="";
     private boolean actionBusy;
+    private android.app.AlertDialog broadcastNameDialog;
     @PluginMethod public void resume(PluginCall call){getActivity().runOnUiThread(()->{actionBusy=false;if(dialog!=null)dialog.show();call.resolve();});}
     private void updateModeControls(PluginCall call)throws Exception{
         boolean viewer=call.getString("mode","viewer").equals("viewer");searchPanel.setVisibility(viewer?View.VISIBLE:View.GONE);
@@ -71,7 +72,26 @@ public class LiveStrideViewerMapPlugin extends Plugin {
         }
     }
     private void dispatchMapAction(String id){
-        if(actionBusy||dialog==null)return;actionBusy=true;dialog.hide();JSObject event=new JSObject();event.put("id",id);notifyListeners("viewerMapAction",event);
+        if(actionBusy||dialog==null)return;
+        if(id.equals("broadcastBtn")){showBroadcastNames();return;}
+        actionBusy=true;
+        if(id.equals("viewerGpxBtn")||id.equals("exportUploadBtn")||id.equals("exportGpxBtn")||id.equals("uploadStravaBtn"))dialog.hide();
+        JSObject event=new JSObject();event.put("id",id);notifyListeners("viewerMapAction",event);
+    }
+    private void showBroadcastNames(){
+        if(broadcastNameDialog!=null)return;
+        LinearLayout fields=new LinearLayout(getActivity());fields.setOrientation(LinearLayout.VERTICAL);fields.setPadding(dp(20),dp(8),dp(20),dp(8));
+        EditText first=new EditText(getActivity()),last=new EditText(getActivity());first.setHint("First name");last.setHint("Last name");
+        for(EditText field:new EditText[]{first,last}){field.setSingleLine(true);field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME|android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);fields.addView(field);}
+        final Dialog requested=dialog;
+        android.app.AlertDialog names=new android.app.AlertDialog.Builder(getActivity()).setTitle("Broadcast run").setView(fields).setNegativeButton("Cancel",null).setPositiveButton("Continue",null).create();broadcastNameDialog=names;
+        names.setOnDismissListener(ignored->{if(broadcastNameDialog==names)broadcastNameDialog=null;});names.show();
+        names.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            String firstName=first.getText().toString().trim(),lastName=last.getText().toString().trim();
+            if(firstName.length()<2){first.setError("First name is required");return;}if(lastName.length()<2){last.setError("Last name is required");return;}
+            if(dialog!=requested||actionBusy){names.dismiss();return;}
+            actionBusy=true;names.dismiss();JSObject event=new JSObject();event.put("id","broadcastBtn");event.put("firstName",firstName);event.put("lastName",lastName);notifyListeners("viewerMapAction",event);
+        });
     }
     private View actionButton(JSONObject action)throws Exception{
         String id=action.getString("id");
@@ -327,6 +347,7 @@ public class LiveStrideViewerMapPlugin extends Plugin {
     }
     @PluginMethod public void close(PluginCall call) {getActivity().runOnUiThread(()->{closePanel();call.resolve();});}
     private void closePanel() {
+        if(broadcastNameDialog!=null){broadcastNameDialog.dismiss();broadcastNameDialog=null;}
         searchRequestId++;if(pendingSearch!=null){searchHandler.removeCallbacks(pendingSearch);pendingSearch=null;}
         if(locationRequest!=null){locationRequest.cancel();locationRequest=null;}
         Dialog old=dialog;dialog=null;

@@ -7007,11 +7007,11 @@ broadcastCheckbox.onchange = () => {
   updateRunnerStartAvailability();
 };
 
-broadcastBtn.onclick = async () => {
-  const first = prompt("Enter your first name:")?.trim();
+broadcastBtn.onclick = async suppliedNames => {
+  const first = (typeof suppliedNames?.firstName==='string'?suppliedNames.firstName:prompt("Enter your first name:"))?.trim();
   if (!first || first.length < 2) return alert("First name is required.");
 
-  const last = prompt("Enter your last name:")?.trim();
+  const last = (typeof suppliedNames?.lastName==='string'?suppliedNames.lastName:prompt("Enter your last name:"))?.trim();
   if (!last || last.length < 2) return alert("Last name is required.");
 
   runnerName = `${first} ${last}`;
@@ -8016,7 +8016,7 @@ async function openGoogleHybridViewer() {
       const allowed=['runnerModeBtn','viewerModeBtn','startBtn','stopBtn','broadcastBtn','exportUploadBtn','exportGpxBtn','uploadStravaBtn','viewerGpxBtn'];
       if(!allowed.includes(event.id))return;
       const button=document.getElementById(event.id);if(!button||button.disabled)return;
-      await button.onclick?.();
+      await button.onclick?.(event.id==='broadcastBtn'?{firstName:event.firstName,lastName:event.lastName}:undefined);
       while(googleHybridViewer?.isActive()&&document.getElementById('exportPageOverlay')?.getAttribute('aria-hidden')==='false')await new Promise(resolve=>setTimeout(resolve,200));
       syncGoogleHybridViewer();
     },

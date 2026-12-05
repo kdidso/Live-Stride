@@ -2095,7 +2095,7 @@ function addProfileRouteLayers(routeMap, points) {
   function draw(s) {
    if(!gmap)return;
    const d=delta(s),path=d.result.points.map(p=>({lat:p.lat,lng:p.lon}));
-   if(d.result.replace)line.setPath(path);else for(const point of path)line.getPath().push(point);
+   if(d.result.replace)line.setPath(path);else for(const point of path)line.getPath().push(new global.google.maps.LatLng(point.lat,point.lng));
    sentCount=d.count;sentKey=d.last;sentRun=d.run;
    host.style.bottom=String(options.bottomInset?.()||0)+'px';
    if(s.position){marker.setPosition({lat:s.position.lat,lng:s.position.lon});marker.setVisible(true);
@@ -2130,6 +2130,11 @@ function addProfileRouteLayers(routeMap, points) {
        catch(error){if(active&&epoch===generation&&revision===searchRevision)await native.setSearchResults({requestId:event.requestId,results:[],error:'Search unavailable. Please try again.'});}
       }));
       handles.push(await native.addListener('viewerMapSelectRunner',event=>{if(active)options.onSelectRunner(event);}));
+      handles.push(await native.addListener('viewerMapAction',async event=>{
+       if(!active)return;const generation=epoch;
+       try{await options.onAction(event);}catch(error){options.onActionError?.(error);}
+       finally{if(active&&epoch===generation){api.sync(options.snapshot());await native.resume();}}
+      }));
       handles.push(await native.addListener('viewerMapClosed',event=>{if(active){api.hide();options.onClose(event);}}));
      }
      if(!active||epoch!==generation)return;
@@ -3326,7 +3331,6 @@ function isCurrentViewerSession(session) {
 
 // -> Mode switching
 function setMode(mode) {
-  if(mode!=="viewer")closeGoogleHybridViewer();
   if (mode !== "viewer" && document.body.classList.contains("viewer-mode")) {
     stopViewerSession();
     resetRunDisplay();
@@ -3373,6 +3377,7 @@ function setMode(mode) {
   viewerFollowing = true;
   updateViewerWakeLock();
   map.resize();
+  if(typeof googleHybridFollowRevision!=='undefined'){googleHybridFollowRevision++;googleHybridRecenterRevision++;syncGoogleHybridViewer();}
 }
 
 function updateRunnerStartAvailability() {
@@ -7972,13 +7977,16 @@ let googleHybridRouteSource="native";
 let googleHybridPreviousStyle = layerSelect.value || 'liveStride';
 let googleHybridSearchResults=[],googleHybridSearchRequestId=0;
 function googleHybridSnapshot() {
-  const points=googleHybridRouteSource==="native"?nativePathCoords:pathCoords;
+  const viewerMode=document.body.classList.contains('viewer-mode');
+  const points=viewerMode&&googleHybridRouteSource==="native"?nativePathCoords:pathCoords;
   const p=getLatestSequencePoint(points);
   return {
-    runId:String(selectedRunner||activeRunId||'viewer')+':'+String(typeof viewerSessionGeneration==='undefined'?'':viewerSessionGeneration),
+    mode:viewerMode?'viewer':'runner',
+    actions:['runnerModeBtn','viewerModeBtn','startBtn','stopBtn','broadcastBtn','exportUploadBtn','exportGpxBtn','uploadStravaBtn','viewerGpxBtn'].map(id=>{const button=document.getElementById(id);return {id,label:button?.textContent?.trim()||id,disabled:!!button?.disabled,visible:button?.style?.display!=='none'&&(viewerMode?['runnerModeBtn','viewerGpxBtn'].includes(id):!['viewerGpxBtn'].includes(id))};}).concat(!viewerMode&&document.getElementById('broadcastCheckbox')?[{id:'toggleBroadcast',label:document.getElementById('broadcastCheckbox').checked?'Broadcast: On':'Private run',visible:true,disabled:!!document.getElementById('broadcastCheckbox').disabled}]:[]),
+    runId:(viewerMode?'viewer:':'runner:')+String((viewerMode?selectedRunner:activeRunId)||'idle')+':'+String(typeof viewerSessionGeneration==='undefined'?'':viewerSessionGeneration),
     points,
     position:p?{lat:p.lat,lon:p.lon}:null,
-    follow:viewerFollowing,followRevision:googleHybridFollowRevision,recenterRevision:googleHybridRecenterRevision,
+    follow:viewerMode?viewerFollowing:(typeof isFollowing==='undefined'?true:isFollowing),followRevision:googleHybridFollowRevision,recenterRevision:googleHybridRecenterRevision,
     camera:{lat:map.getCenter?.().lat||37,lon:map.getCenter?.().lng||-113,lng:map.getCenter?.().lng||-113,zoom:map.getZoom?.()||16},
     mapOptions:Array.from(layerSelect.options||[]).map(option=>({value:option.value,label:option.textContent})),
     stats:statsBar?.innerText||'',
@@ -7999,10 +8007,20 @@ function closeGoogleHybridViewer() {
 }
 function googleHybridAuthFailure(){if(googleHybridViewer?.isActive()){closeGoogleHybridViewer();showViewerStatus("Google Hybrid authorization failed. Showing the previous map.","warn");}}
 async function openGoogleHybridViewer() {
-  if(!document.body.classList.contains('viewer-mode'))setMode("viewer");
   const nativeMap=window.Capacitor?.isNativePlatform?.()?window.Capacitor.Plugins.LiveStrideViewerMap:null;
   if(!googleHybridViewer)googleHybridViewer=window.createLiveStrideGoogleViewer({
     nativeMap,container:document.getElementById('map'),bottomInset:()=>Math.max(80,statsBar?.getBoundingClientRect?.().height||0)+24,loadMaps:()=>loadFinishedGoogleMaps(),
+    snapshot:()=>googleHybridSnapshot(),
+    onAction:async event=>{
+      if(event.id==='toggleBroadcast'){const toggle=document.getElementById('broadcastCheckbox');if(toggle&&!toggle.disabled){toggle.checked=!toggle.checked;await toggle.onchange?.();}syncGoogleHybridViewer();return;}
+      const allowed=['runnerModeBtn','viewerModeBtn','startBtn','stopBtn','broadcastBtn','exportUploadBtn','exportGpxBtn','uploadStravaBtn','viewerGpxBtn'];
+      if(!allowed.includes(event.id))return;
+      const button=document.getElementById(event.id);if(!button||button.disabled)return;
+      await button.onclick?.();
+      while(googleHybridViewer?.isActive()&&document.getElementById('exportPageOverlay')?.getAttribute('aria-hidden')==='false')await new Promise(resolve=>setTimeout(resolve,200));
+      syncGoogleHybridViewer();
+    },
+    onActionError:error=>{console.error('Google map action failed',error);alert(error.message||String(error));},
     onSearch:async event=>{
       searchInput.value=event.query;
       await searchInput.oninput();
@@ -8015,8 +8033,8 @@ async function openGoogleHybridViewer() {
       if(event.requestId!==googleHybridSearchRequestId)return;
       googleHybridSearchResults[Number(event.id)]?.click();
     },
-    onGesture:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=false;updateViewerWakeLock();syncGoogleHybridViewer();},
-    onRecenter:event=>{googleHybridRecenterRevision++;googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=true;updateViewerWakeLock();syncGoogleHybridViewer();},
+    onGesture:event=>{googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=false;isFollowing=false;updateViewerWakeLock();syncGoogleHybridViewer();},
+    onRecenter:event=>{googleHybridRecenterRevision++;googleHybridFollowRevision=Math.max(googleHybridFollowRevision+1,event?.revision||0);viewerFollowing=true;isFollowing=true;updateViewerWakeLock();syncGoogleHybridViewer();},
     onClose:event=>{layerSelect.value=googleHybridPreviousStyle;const controls=document.querySelector('#map .maplibregl-control-container');if(controls)controls.style.visibility='';if(event?.action==='runner'){runnerModeBtn.click();return;}if(event?.action==='gpx'){viewerGpxBtn.click();return;}if(event?.style&&Array.from(layerSelect.options).some(option=>option.value===event.style)){layerSelect.value=event.style;layerSelect.dispatchEvent(new Event('change'));}else if(viewerFollowing&&viewerMarker)map.flyTo({center:viewerMarker.getLngLat(),zoom:16});},
     onLocationError:()=>showViewerStatus('Could not find your location. Check location permission and try again.','warn'),
     onError:()=>{closeGoogleHybridViewer();showViewerStatus('Google Hybrid is unavailable. Showing the previous map.','warn');}

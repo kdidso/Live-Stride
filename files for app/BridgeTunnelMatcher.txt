@@ -224,6 +224,7 @@ final class BridgeTunnelMatcher {
         final long timeMs;
         final boolean confirmed;
         final boolean portalApproach;
+        final Point approachObservation;
         StructureHint(String segmentId, boolean forward, long timeMs) {
             this(segmentId, forward, timeMs, false);
         }
@@ -231,6 +232,10 @@ final class BridgeTunnelMatcher {
             this(segmentId,forward,timeMs,confirmed,false);
         }
         StructureHint(String segmentId, boolean forward, long timeMs, boolean confirmed, boolean portalApproach) {
+            this(segmentId,forward,timeMs,confirmed,portalApproach,null);
+        }
+        StructureHint(String segmentId,boolean forward,long timeMs,boolean confirmed,boolean portalApproach,Point approachObservation){
+            this.approachObservation=approachObservation;
             this.segmentId = segmentId;
             this.forward = forward;
             this.timeMs = timeMs;
@@ -349,7 +354,12 @@ final class BridgeTunnelMatcher {
         }
 
         if (state == State.NORMAL) {
-            tryEnterStructure(rawPoint, accuracyMeters, timeMs);
+            Point entryObservation=rawPoint;
+            if(entryHint!=null&&entryHint.confirmed&&entryHint.portalApproach&&entryHint.timeMs==timeMs
+                    &&entryHint.approachObservation!=null&&accuracyIsGood&&!presumedDriverMode
+                    &&distanceMeters(rawPoint,entryHint.approachObservation)<=12)
+                entryObservation=entryHint.approachObservation;
+            tryEnterStructure(entryObservation, accuracyMeters, timeMs);
         }
 
         Result result;
@@ -471,7 +481,8 @@ final class BridgeTunnelMatcher {
                 && distanceMeters(junction,networkPoint)<=50) {
             for(Branch branch:exitBranches) {
                 if(project(branch.points,networkPoint).distanceMeters<=CONNECTION_RADIUS_METERS) {
-                    selectBranch(branch,heldDistanceMeters,timeMs);
+                    // Held time is not distance already drawn along this branch.
+                    selectBranch(branch,Math.min(heldDistanceMeters,2),timeMs);
                     return processRecovery(rawPoint,accuracyMeters,timeMs,accuracyIsGood,
                             pointAlong(activeRoute,progressMeters));
                 }
@@ -772,6 +783,12 @@ final class BridgeTunnelMatcher {
         double secondBestError = Double.MAX_VALUE;
 
         for (Branch branch : exitBranches) {
+            // Heading alone can point back toward a portal while a biased fix is
+            // still on the opposite side. Require positional support as well.
+            double portalBearing=bearingDegrees(branch.points.get(0),last.point);
+            double forwardPosition=distanceMeters(branch.points.get(0),last.point)
+                    *Math.cos(Math.toRadians(angleDifference(portalBearing,branch.heading)));
+            if(forwardPosition < -5)continue;
             double error = angleDifference(observedBearing, branch.heading);
             if (error < bestError) {
                 secondBestError = bestError;

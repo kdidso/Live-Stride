@@ -8,8 +8,12 @@ import java.util.List;
 public final class GpsReversalFilter {
     public static final long HEADING_LOOKBACK_MS = 8_000L;
     public static final double REVERSAL_ANGLE_DEGREES = 140.0;
-    public static final double MIN_DISPLACEMENT_METERS = 2.0;
+    public static final double MIN_DISPLACEMENT_METERS = 1.0;
     public static final long TURN_CONFIRMATION_MS = 5_000L;
+    // Sub-two-meter reversals need a stronger established heading. Keep the
+    // original two-meter net-progress requirement for confirming a real turn.
+    private static final double SMALL_REVERSAL_HEADING_METERS = 6.0;
+    private static final double CONFIRMED_TURN_PROGRESS_METERS = 2.0;
     private static final int MAX_BUFFER_POINTS = 32;
     private static final long MAX_BUFFER_AGE_MS = 30_000L;
     private final List<Point> trusted = new ArrayList<>();
@@ -56,6 +60,7 @@ public final class GpsReversalFilter {
             double[] move = vector(last, point);
             double hLength = length(heading), mLength = length(move);
             if (hLength >= 3 && mLength >= MIN_DISPLACEMENT_METERS
+                    && (mLength >= 2 || hLength >= SMALL_REVERSAL_HEADING_METERS)
                     && dot(heading, move) <= Math.cos(Math.toRadians(REVERSAL_ANGLE_DEGREES)) * hLength * mLength) {
                 anchor = last;
                 northHeading = heading[0] / hLength;
@@ -77,7 +82,7 @@ public final class GpsReversalFilter {
             return new Result(new ArrayList<>(Collections.singletonList(point)), rejected, false, "forward_recovery");
         }
         if (point.timeMs - verificationStartMs >= TURN_CONFIRMATION_MS && pending.size() >= 3
-                && projection <= -MIN_DISPLACEMENT_METERS) {
+                && projection <= -CONFIRMED_TURN_PROGRESS_METERS) {
             int size = pending.size();
             double[] first = vector(pending.get(size - 3), pending.get(size - 2));
             double[] second = vector(pending.get(size - 2), pending.get(size - 1));

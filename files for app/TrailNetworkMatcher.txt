@@ -150,6 +150,11 @@ final class TrailNetworkMatcher {
         Candidate nearest=null;
         for(Candidate c:options)if(c.edge>=0 && !edges.get(c.edge).source.segment.isStructure()
                 && (nearest==null||c.p.distance<nearest.p.distance))nearest=c;
+        // Compare road evidence with the established walking family, rather than
+        // whichever nearby sidewalk/parking connector happens to be closest.
+        if(corridor.equals("trail")&&fix.time-continuityTime<=20000){
+            for(Candidate candidate:options)if(candidate.edge>=0&&edges.get(candidate.edge).source.segment.family.equals(continuityFamily)&&candidate.p.distance<=20){nearest=candidate;break;}
+        }
         if(nearest==null){clearRoadVote();return !corridor.equals("road");}
         // Feedback is an established road history, never a vote from one fix.
         // An already-established walking route keeps priority over this guard.
@@ -201,10 +206,19 @@ final class TrailNetworkMatcher {
             previousDistance = distance;
         }
         if (trailDistance - previousDistance >= .4) outwardSteps++;
+        // Small outward drift during forward trail movement is not alone proof
+        // of departure. The existing distance bound still releases real exits.
         boolean sustainedDeparture = outwardSteps >= 3
-                && trailDistance - trail.line.project(start).distance >= 3;
+                && trailDistance - trail.line.project(start).distance >= 3
+                && alignment(trail.line,nearest.p,hx,hy,movement)<.85;
+        // An established trail may explain a bounded offset while movement is
+        // parallel or returning toward it. Increasing outward separation still
+        // uses the original departure bound and can accumulate a road switch.
+        boolean stableParallelProgress = movement>=6
+                && alignment(trail.line,nearest.p,hx,hy,movement)>=.97
+                && trailDistance-trail.line.project(start).distance<=1.5;
         boolean withinEstablishedTrail = establishedTrail && !sustainedDeparture
-                && trailDistance <= Math.max(8, 2*fix.accuracy);
+                && trailDistance <= (stableParallelProgress?20:Math.max(8,2*fix.accuracy));
         boolean sidewalkTie=competitor&&!corridor.equals("road")&&trailDistance<=2
                 && alignment(trail.line,nearest.p,hx,hy,movement)>=.85;
         if(sidewalkTie)winner="trail";
@@ -242,6 +256,9 @@ final class TrailNetworkMatcher {
     private double turnCross;
     private XY lastEmitted;
     private boolean lastEmittedMatched;
+
+    private static final class ApproachOffset {final long time;final String family;final XY offset;ApproachOffset(long time,String family,XY offset){this.time=time;this.family=family;this.offset=offset;}}
+    private final Deque<ApproachOffset> approachOffsets=new ArrayDeque<>();
 
     private double signedCross(Source source, XY p) {
         Projection q=source.line.project(p);
@@ -649,8 +666,8 @@ final class TrailNetworkMatcher {
             } else output=chosen.p.xy;
             lateralFamily=family;lateralTime=first.fix.time;
         } else {lateralFamily="";lateralTime=0;}
-        BridgeTunnelMatcher.StructureHint hint=null;
-        if(chosen.edge>=0 && margin>=MIN_MARGIN && first.fix.accuracy>=0 && first.fix.accuracy<=10) {
+        BridgeTunnelMatcher.StructureHint hint=observedStructureHint(first,chosen,margin);
+        if(hint==null&&chosen.edge>=0 && margin>=MIN_MARGIN && first.fix.accuracy>=0 && first.fix.accuracy<=10) {
             Source source=edges.get(chosen.edge).source;
             if(source.segment.isStructure() && chosen.p.distance<=7) {
                 double firstAlong=source.line.project(first.xy).along;
@@ -673,10 +690,17 @@ final class TrailNetworkMatcher {
                 }
             }
         }
+        if(hint==null)hint=stableApproachStructureHint(first,last);
         if(hint==null&&!matched)hint=uniquePortalApproach(first,last);
         if(matched) {
             Source source=edges.get(chosen.edge).source;
-            double along=source.line.project(first.xy).along;
+            Projection projection=source.line.project(first.xy);
+            while(!approachOffsets.isEmpty()&&first.fix.time-approachOffsets.peekFirst().time>12000)approachOffsets.removeFirst();
+            if(first.fix.accuracy>=0&&first.fix.accuracy<=10&&!first.fix.routeSwitchHeld&&projection.distance<=12&&projection.along>=3&&projection.along<=source.line.length-3){
+                approachOffsets.addLast(new ApproachOffset(first.fix.time,family,new XY(first.xy.x-projection.xy.x,first.xy.y-projection.xy.y)));
+                while(approachOffsets.size()>32)approachOffsets.removeFirst();
+            }
+            double along=projection.along;
             double cross=signedCross(source,first.xy);
             if(!family.equals(continuityFamily)) {
                 continuityFamily=family;continuityCross=cross;continuityDirection=0;turnUntil=0;continuityAccuracy=first.fix.accuracy;
@@ -697,6 +721,68 @@ final class TrailNetworkMatcher {
         decision.anchorOnResume=matched && !lastEmittedMatched && lastEmitted!=null && lastEmitted.distance(output)>6;
         lastEmitted=matched?output:first.xy;lastEmittedMatched=matched;
         return decision;
+    }
+    /** Distinct observations already inside a connected structure can confirm entry
+     * even when the far end of the look-ahead window has begun to drift. */
+    private String structureEvidenceFamily="";
+    private long structureEvidenceStart,structureEvidenceLast;
+    private double structureEvidenceAlong,structureEvidencePrevious;
+    private int structureEvidenceCount;
+    private BridgeTunnelMatcher.StructureHint observedStructureHint(Layer first,Candidate chosen,double margin){
+        if(chosen.edge<0||!first.allowTrail||margin<1.5||chosen.p.distance>3||first.fix.accuracy<0||first.fix.accuracy>8||first.fix.routeSwitchHeld){structureEvidenceFamily="";return null;}
+        Source source=edges.get(chosen.edge).source;
+        if(!source.segment.isStructure()){structureEvidenceFamily="";return null;}
+        double along=source.line.project(first.xy).along;
+        if(!source.segment.family.equals(structureEvidenceFamily)||first.fix.time-structureEvidenceLast>2500){
+            structureEvidenceFamily=source.segment.family;structureEvidenceStart=first.fix.time;structureEvidenceAlong=along;structureEvidencePrevious=along;structureEvidenceCount=1;
+        }else if(Math.abs(along-structureEvidencePrevious)>=.7){structureEvidencePrevious=along;structureEvidenceCount++;}
+        structureEvidenceLast=first.fix.time;
+        if(structureEvidenceCount<3||first.fix.time-structureEvidenceStart<2000||Math.abs(along-structureEvidenceAlong)<3||continuityFixes<8||first.fix.time-continuityTime>8000)return null;
+        Source approach=null;for(Edge edge:edges)if(edge.source.segment.family.equals(continuityFamily)){approach=edge.source;break;}
+        if(approach==null||approach.segment.isStructure()||!endContinuation(approach,source))return null;
+        return new BridgeTunnelMatcher.StructureHint(source.segment.id,along>structureEvidenceAlong,first.fix.time,true);
+    }
+    private BridgeTunnelMatcher.StructureHint stableApproachStructureHint(Layer first,Layer last){
+        if(!first.allowTrail||continuityFixes<8||first.fix.time-continuitySince<10000||first.fix.time-continuityTime>2500
+                ||first.fix.accuracy<0||first.fix.accuracy>10||first.fix.routeSwitchHeld||last.fix.time-first.fix.time<LAG_MS||last.fix.time-first.fix.time>LAG_MS+2500||last.fix.accuracy<0||last.fix.accuracy>10||last.fix.routeSwitchHeld||continuityDirection==0)return null;
+        Source approach=null;for(Edge edge:edges)if(edge.source.segment.family.equals(continuityFamily)){approach=edge.source;break;}
+        if(approach==null||approach.segment.isStructure())return null;
+        XY portal=approach.line.at(continuityDirection>0?approach.line.length:0);
+        if(lastEmitted==null||portal.distance(lastEmitted)>10)return null;
+        List<XY> offsets=new ArrayList<>();long oldest=first.fix.time,newest=0;double bx=0,by=0;
+        for(ApproachOffset observation:approachOffsets){
+            if(!observation.family.equals(continuityFamily)||observation.time>=first.fix.time||first.fix.time-observation.time>12000)continue;
+            XY offset=observation.offset;offsets.add(offset);bx+=offset.x;by+=offset.y;oldest=Math.min(oldest,observation.time);newest=Math.max(newest,observation.time);
+        }
+        if(offsets.size()<6||newest-oldest<5000)return null;bx/=offsets.size();by/=offsets.size();
+        double magnitude=Math.hypot(bx,by),variance=0;for(XY offset:offsets)variance+=Math.pow(offset.x-bx,2)+Math.pow(offset.y-by,2);
+        if(magnitude<1||magnitude>12||Math.sqrt(variance/offsets.size())>3)return null;
+        XY a=new XY(first.xy.x-bx,first.xy.y-by),b=new XY(last.xy.x-bx,last.xy.y-by);
+        if(portal.distance(a)>10)return null;
+        Set<Source> all=new HashSet<>();for(Edge edge:edges)all.add(edge.source);
+        Source selected=null;boolean forward=false;
+        for(Source structure:all){
+            if(!structure.segment.isStructure()||Math.abs(structure.segment.layer-approach.segment.layer)>.1)continue;
+            boolean start=portal.distance(structure.line.at(0))<=.3,end=portal.distance(structure.line.at(structure.line.length))<=.3;
+            if(!start&&!end)continue;
+            Projection qa=structure.line.project(a),qb=structure.line.project(b);
+            if(qa.distance>3||qb.distance>5||(qb.along-qa.along)*(start?1:-1)<6)continue;
+            boolean contested=false;
+            for(Source other:all){
+                if(other==structure||other.segment.family.equals(structure.segment.family)||other.segment.family.equals(approach.segment.family))continue;
+                Projection future=other.line.project(b);
+                if(other.segment.isStructure()){
+                    if(other.line.project(a).distance<=SEARCH_METERS&&future.distance<=qb.distance+3){contested=true;break;}
+                }else if(Math.abs(other.segment.layer-approach.segment.layer)<=.1){
+                    boolean os=portal.distance(other.line.at(0))<=.3,oe=portal.distance(other.line.at(other.line.length))<=.3;
+                    if((os||oe)&&future.distance<=5&&(os?future.along:other.line.length-future.along)>=4){contested=true;break;}
+                }
+            }
+            if(contested)continue;if(selected!=null)return null;selected=structure;forward=start;
+        }
+        if(selected==null)return null;
+        BridgeTunnelMatcher.Point adjusted=new BridgeTunnelMatcher.Point(lat0+Math.toDegrees(a.y/6371008.8),lon0+Math.toDegrees(a.x/(6371008.8*cosLat)));
+        return new BridgeTunnelMatcher.StructureHint(selected.segment.id,forward,first.fix.time,true,true,adjusted);
     }
     /** A well-established approach can support the uniquely forward tunnel at
      * its actual shared endpoint, before drift over the crossing wins proximity.
@@ -740,6 +826,6 @@ final class TrailNetworkMatcher {
     List<Decision> flush() {
         List<Decision> out=new ArrayList<>();while(!layers.isEmpty())out.add(emit());return out;
     }
-    void reset() {if(!layers.isEmpty())throw new IllegalStateException("Resolve pending trail fixes before reset");previous=null;history.clear();corridor="unknown";clearRoadVote();lateral=0;lateralTime=0;lateralFamily="";continuityFamily="";continuityTime=0;turnUntil=0;continuityDirection=0;lastEmitted=null;lastEmittedMatched=false;}
+    void reset() {if(!layers.isEmpty())throw new IllegalStateException("Resolve pending trail fixes before reset");previous=null;structureEvidenceFamily="";history.clear();approachOffsets.clear();corridor="unknown";clearRoadVote();lateral=0;lateralTime=0;lateralFamily="";continuityFamily="";continuityTime=0;turnUntil=0;continuityDirection=0;lastEmitted=null;lastEmittedMatched=false;}
     int pendingCount() {return layers.size();}
 }

@@ -287,6 +287,30 @@ final class RoadNetworkMatcher {
         return new TrailNetworkMatcher.Decision(f,lat(output),lon(output),true,"road:"+active,"road_connected_turn");
     }
 
+    /** A brief lateral GPS excursion may leave the measured polygon while the
+     * established road position remains inside. Never extend across a hole,
+     * unknown coverage, a line endpoint or a plausible walking alternative. */
+    private TrailNetworkMatcher.Decision boundaryContinuation(TrailNetworkMatcher.Fix f,Point p,Point motion,Point a,Point b){
+        if(coverage==null||!coverage.available||coverage.truncated||evidence==null||evidence.truncated
+                ||!isEstablished(f)||outsideSince==0||f.time-outsideSince>3000
+                ||f.time-lastTime>2500||f.accuracy>6||status(p)!=RoadCoverage.Status.OUTSIDE)return null;
+        Path road=establishedPathAt(f);if(road==null)return null;
+        Projection q=road.project(p);if(q==null||alignment(q,motion)<.95)return null;
+        double beyond=Math.abs((p.x-q.p.x)*q.ny-(p.y-q.p.y)*q.nx);
+        if(beyond>1||Math.abs(q.cross(p)-offset)>Math.min(3,f.accuracy)
+                ||Math.abs(road.project(b).cross(b)-road.project(a).cross(a))>3)return null;
+        Point expected=offsetPoint(road,q.along);
+        if(status(expected)!=RoadCoverage.Status.INSIDE)return null;
+        for(double t:new double[]{.25,.5,.75,1})
+            if(status(new Point(expected.x+(q.p.x-expected.x)*t,expected.y+(q.p.y-expected.y)*t))!=RoadCoverage.Status.INSIDE)return null;
+        for(Path walk:trails)if(Math.abs(walk.level-road.level)<.1&&walk.nearby(p,6)){
+            Projection w=walk.project(p);
+            if(w!=null&&w.distance<=Math.max(3,Math.min(6,f.accuracy)))return null;
+        }
+        lastPoint=p;lastTime=f.time;
+        return new TrailNetworkMatcher.Decision(f,lat(expected),lon(expected),true,"road:"+active,"road_boundary_continuity");
+    }
+
     TrailNetworkMatcher.Decision resolve(TrailNetworkMatcher.Decision original,boolean structureOwns){
         TrailNetworkMatcher.Fix f=original.fix;
         if(original.matched){confirmedTurn=null;turnApproachPath=null;lastTrailTime=f.time;release();return original;}
@@ -311,6 +335,10 @@ final class RoadNetworkMatcher {
         if(!inside && coverage==null && !offsets.isEmpty()){clearVote();return original;}
         if(inside)outsideSince=0;
         else if(!offsets.isEmpty()&&outsideSince==0)outsideSince=f.time;
+        if(!inside&&!crossing){
+            TrailNetworkMatcher.Decision continued=boundaryContinuation(f,p,motion,a,b);
+            if(continued!=null)return continued;
+        }
         boolean outward=!inside&&activePath!=null&&Math.abs(activePath.project(b).cross(b)-activePath.project(a).cross(a))>3;
         BridgeTunnelMatcher.Point edge=!inside&&!crossing&&!outward&&coverage!=null&&!offsets.isEmpty()&&f.time-outsideSince<6000
                 ?coverage.nearest(f.lat,f.lon,f.time-outsideSince<2000?Math.min(4,f.accuracy):1):null;
